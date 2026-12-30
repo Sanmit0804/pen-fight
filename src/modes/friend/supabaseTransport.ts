@@ -17,6 +17,13 @@ export function isSupabaseConfigured(): boolean {
   return hasSupabaseEnv();
 }
 
+interface PresenceMeta {
+  role?: 'player' | 'spectator';
+  name?: string;
+  isHost?: boolean;
+  maxPlayers?: number;
+}
+
 /**
  * Production internet-wide transport backed by Supabase Realtime (Broadcast + Presence).
  * Activated automatically whenever VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY are set.
@@ -37,6 +44,31 @@ export class SupabaseRealtimeTransport implements RoomTransport {
       );
     }
     return this.client;
+  }
+
+  private extractPeers(
+    channel: RealtimeChannel,
+    selfPeerId: string,
+    isHost: boolean,
+    fallbackMaxPlayers: number,
+  ): {
+    peers: Array<{ id: string; role: 'player' | 'spectator'; name: string }>;
+    detectedHostId: string;
+    detectedMax: number;
+  } {
+    const state = channel.presenceState<PresenceMeta>();
+    const peers: Array<{ id: string; role: 'player' | 'spectator'; name: string }> = [];
+    let detectedHostId = isHost ? selfPeerId : '';
+    let detectedMax = fallbackMaxPlayers;
+
+    for (const [id, entries] of Object.entries(state)) {
+      const first = entries[0];
+      if (!first) continue;
+      if (first.isHost) detectedHostId = id;
+      if (first.maxPlayers === 2 || first.maxPlayers === 3) detectedMax = first.maxPlayers;
+      peers.push({ id, role: first.role ?? 'player', name: first.name ?? 'Player' });
+    }
+    return { peers, detectedHostId, detectedMax };
   }
 
   private async connect(
@@ -63,6 +95,53 @@ export class SupabaseRealtimeTransport implements RoomTransport {
 
     return new Promise<RoomJoinResult>((resolve, reject) => {
       let resolved = false;
+      let syncWaitTimer: ReturnType<typeof setTimeout> | null = null;
+
+      const clearWait = () => {
+        if (syncWaitTimer) {
+          clearTimeout(syncWaitTimer);
+          syncWaitTimer = null;
+        }
+      };
+
+      const tryResolveGuest = () => {
+        if (resolved || isHost) return;
+        const { peers, detectedHostId, detectedMax } = this.extractPeers(
+          channel,
+          peerId,
+          false,
+          maxPlayers,
+        );
+        if (!detectedHostId) return;
+
+        // Enforce lobby room capacity cleanly if another full player joins
+        if (role === 'player') {
+          const otherPlayers = peers.filter((p) => p.role === 'player' && p.id !== peerId);
+          if (otherPlayers.length >= detectedMax) {
+            clearWait();
+            this.leave();
+            const msg = 'This desk is full or has closed. Open a fresh desk to play.';
+            callbacks.onError('full', msg);
+            resolved = true;
+            reject(new Error(msg));
+            return;
+          }
+        }
+
+        for (const p of peers) {
+          if (p.id !== peerId) this.knownPeers.add(p.id);
+        }
+        clearWait();
+        resolved = true;
+        resolve({
+          code,
+          hostId: detectedHostId,
+          maxPlayers: detectedMax,
+          isHost: false,
+          role,
+          peers,
+        });
+      };
 
       channel.on('broadcast', { event: 'msg' }, ({ payload }) => {
         const data = payload as { fromId?: string; event?: RoomWireEvent['event']; payload?: unknown };
@@ -71,60 +150,67 @@ export class SupabaseRealtimeTransport implements RoomTransport {
         }
       });
 
+      channel.on('presence', { event: 'sync' }, () => {
+        if (!isHost && !resolved) {
+          tryResolveGuest();
+        }
+      });
+
       channel.on('presence', { event: 'join' }, ({ key, newPresences }) => {
+        if (!isHost && !resolved) {
+          tryResolveGuest();
+          return;
+        }
         if (key === this.peerId || this.knownPeers.has(key)) return;
         this.knownPeers.add(key);
-        const meta = (newPresences?.[0] ?? {}) as { role?: 'player' | 'spectator'; name?: string };
+        const meta = (newPresences?.[0] ?? {}) as PresenceMeta;
         callbacks.onPeerJoined(key, meta.role ?? 'player', meta.name ?? 'Player');
       });
 
       channel.on('presence', { event: 'leave' }, ({ key, leftPresences }) => {
         if (key === this.peerId) return;
         this.knownPeers.delete(key);
-        const meta = (leftPresences?.[0] ?? {}) as { role?: 'player' | 'spectator' };
+        const meta = (leftPresences?.[0] ?? {}) as PresenceMeta;
         callbacks.onPeerLeft(key, meta.role ?? 'player');
       });
 
       channel.subscribe(async (status) => {
         if (status === 'SUBSCRIBED') {
           await channel.track({ role, name, isHost, maxPlayers, joinedAt: Date.now() });
-          const state = channel.presenceState<{ role?: 'player' | 'spectator'; name?: string; isHost?: boolean; maxPlayers?: number }>();
-          const peers: Array<{ id: string; role: 'player' | 'spectator'; name: string }> = [];
-          let detectedHostId = isHost ? peerId : '';
-          let detectedMax = maxPlayers;
 
-          for (const [id, entries] of Object.entries(state)) {
-            const first = entries[0];
-            if (!first) continue;
-            if (id !== peerId) this.knownPeers.add(id);
-            if (first.isHost) detectedHostId = id;
-            if (first.maxPlayers === 2 || first.maxPlayers === 3) detectedMax = first.maxPlayers;
-            peers.push({ id, role: first.role ?? 'player', name: first.name ?? 'Player' });
-          }
-
-          if (!isHost && !detectedHostId) {
-            this.leave();
-            const msg = 'This desk is full or has closed. Open a fresh desk to play.';
-            callbacks.onError('not_found', msg);
+          if (isHost) {
             if (!resolved) {
+              const { peers } = this.extractPeers(channel, peerId, true, maxPlayers);
               resolved = true;
-              reject(new Error(msg));
+              resolve({
+                code,
+                hostId: peerId,
+                maxPlayers,
+                isHost: true,
+                role,
+                peers,
+              });
             }
             return;
           }
 
+          // For guests: Supabase delivers the initial Presence state asynchronously via 'sync'/'join'.
+          tryResolveGuest();
           if (!resolved) {
-            resolved = true;
-            resolve({
-              code,
-              hostId: detectedHostId || peerId,
-              maxPlayers: detectedMax,
-              isHost,
-              role,
-              peers,
-            });
+            syncWaitTimer = setTimeout(() => {
+              if (resolved) return;
+              tryResolveGuest();
+              if (!resolved) {
+                this.leave();
+                const msg = 'This desk is full or has closed. Open a fresh desk to play.';
+                callbacks.onError('not_found', msg);
+                resolved = true;
+                reject(new Error(msg));
+              }
+            }, 3000);
           }
         } else if (status === 'CHANNEL_ERROR' || status === 'TIMED_OUT') {
+          clearWait();
           const msg = 'Could not reach the room server. Check your connection.';
           callbacks.onError('network', msg);
           if (!resolved) {

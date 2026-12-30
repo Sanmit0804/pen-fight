@@ -1,3 +1,4 @@
+import { clampFriendMaxPlayers } from '@/data/rules';
 import type {
   OpenRoomSummary,
   RoomJoinResult,
@@ -86,7 +87,7 @@ export class WsRelayTransport implements RoomTransport {
       const res: RoomJoinResult = {
         code: String(msg.code ?? ''),
         hostId: String(msg.hostId ?? ''),
-        maxPlayers: msg.maxPlayers === 3 ? 3 : 2,
+        maxPlayers: clampFriendMaxPlayers(msg.maxPlayers),
         isHost: Boolean(msg.isHost),
         role: msg.role === 'spectator' ? 'spectator' : 'player',
         peers: Array.isArray(msg.peers)
@@ -145,7 +146,7 @@ export class WsRelayTransport implements RoomTransport {
 
   async createRoom(opts: {
     code?: string;
-    maxPlayers: 2 | 3;
+    maxPlayers: number;
     peerId: string;
     name: string;
     callbacks: RoomTransportCallbacks;
@@ -159,7 +160,7 @@ export class WsRelayTransport implements RoomTransport {
         JSON.stringify({
           type: 'create_room',
           code: opts.code,
-          maxPlayers: opts.maxPlayers,
+          maxPlayers: clampFriendMaxPlayers(opts.maxPlayers),
           peerId: opts.peerId,
           name: opts.name,
         }),
@@ -196,7 +197,7 @@ export class WsRelayTransport implements RoomTransport {
     this.ws.send(JSON.stringify({ type: 'broadcast', event, payload, includeSelf }));
   }
 
-  updateRoomMeta(meta: { phase?: string; hostName?: string; maxPlayers?: 2 | 3 }): void {
+  updateRoomMeta(meta: { phase?: string; hostName?: string; maxPlayers?: number }): void {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
     this.ws.send(JSON.stringify({ type: 'room_meta', ...meta }));
   }

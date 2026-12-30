@@ -1,4 +1,5 @@
 import { createClient, type RealtimeChannel, type SupabaseClient } from '@supabase/supabase-js';
+import { clampFriendMaxPlayers, MAX_FRIEND_PLAYERS, MIN_FRIEND_PLAYERS } from '@/data/rules';
 import { generateRoomCode, normalizeRoomCode } from '@/utils/roomCode';
 import type {
   RoomJoinResult,
@@ -65,7 +66,9 @@ export class SupabaseRealtimeTransport implements RoomTransport {
       const first = entries[0];
       if (!first) continue;
       if (first.isHost) detectedHostId = id;
-      if (first.maxPlayers === 2 || first.maxPlayers === 3) detectedMax = first.maxPlayers;
+      if (typeof first.maxPlayers === 'number' && first.maxPlayers >= MIN_FRIEND_PLAYERS && first.maxPlayers <= MAX_FRIEND_PLAYERS) {
+        detectedMax = clampFriendMaxPlayers(first.maxPlayers);
+      }
       peers.push({ id, role: first.role ?? 'player', name: first.name ?? 'Player' });
     }
     return { peers, detectedHostId, detectedMax };
@@ -224,13 +227,21 @@ export class SupabaseRealtimeTransport implements RoomTransport {
 
   async createRoom(opts: {
     code?: string;
-    maxPlayers: 2 | 3;
+    maxPlayers: number;
     peerId: string;
     name: string;
     callbacks: RoomTransportCallbacks;
   }): Promise<RoomJoinResult> {
     const code = opts.code ? normalizeRoomCode(opts.code) : generateRoomCode();
-    return this.connect(code, opts.peerId, opts.name, 'player', true, opts.maxPlayers, opts.callbacks);
+    return this.connect(
+      code,
+      opts.peerId,
+      opts.name,
+      'player',
+      true,
+      clampFriendMaxPlayers(opts.maxPlayers),
+      opts.callbacks,
+    );
   }
 
   async joinRoom(opts: {

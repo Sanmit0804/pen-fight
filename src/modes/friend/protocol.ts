@@ -118,7 +118,7 @@ export interface RoomTransport {
   readonly kind: TransportKind;
   createRoom(opts: {
     code?: string;
-    maxPlayers: 2 | 3;
+    maxPlayers: number;
     peerId: string;
     name: string;
     callbacks: RoomTransportCallbacks;
@@ -131,7 +131,7 @@ export interface RoomTransport {
     callbacks: RoomTransportCallbacks;
   }): Promise<RoomJoinResult>;
   broadcast(event: RoomWireEvent['event'], payload: unknown, includeSelf?: boolean): void;
-  updateRoomMeta?(meta: { phase?: string; hostName?: string; maxPlayers?: 2 | 3 }): void;
+  updateRoomMeta?(meta: { phase?: string; hostName?: string; maxPlayers?: number }): void;
   listOpenRooms?(): Promise<OpenRoomSummary[]>;
   leave(): void;
 }

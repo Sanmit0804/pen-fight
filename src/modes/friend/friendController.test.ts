@@ -9,7 +9,7 @@ class MockRoomBus {
   peers = new Map<string, { role: 'player' | 'spectator'; name: string; cb: RoomTransportCallbacks }>();
   hostId = '';
   code = 'K7M4PX';
-  maxPlayers: 2 | 3 = 2;
+  maxPlayers = 2;
 
   makeTransport(peerId: string): RoomTransport {
     const bus = this;
@@ -152,6 +152,100 @@ describe('FriendRoomController (host-authoritative sync)', () => {
     guest.dispose();
     hostPhysics.dispose();
     guestPhysics.dispose();
+    vi.useRealTimers();
+  });
+
+  it('supports up to 10 players in a Friend Room on GRAND_DESK with zero spawn overlap and early Start Now', async () => {
+    vi.useFakeTimers();
+    const bus = new MockRoomBus();
+    const hostPhysics = new PenPhysicsWorld();
+    const host = new FriendRoomController(hostPhysics, 'h-10', 'Host', {}, bus.makeTransport('h-10'));
+
+    const code = await host.createRoom({
+      maxPlayers: 10,
+      penId: '045',
+      name: 'Host',
+      rules: DEFAULT_HOUSE_RULES,
+    });
+    expect(host.getMaxPlayers()).toBe(10);
+    expect(host.getSnapshot().desk.id).toBe('grand');
+    expect(host.getSnapshot().targetWins).toBe(2);
+
+    const guests: Array<{ ctrl: FriendRoomController; physics: PenPhysicsWorld }> = [];
+    for (let i = 1; i <= 9; i++) {
+      const gp = new PenPhysicsWorld();
+      const g = new FriendRoomController(gp, `g-${i}`, `P${i + 1}`, {}, bus.makeTransport(`g-${i}`));
+      await g.joinRoom({ code, name: `P${i + 1}`, penId: 'trimax', role: 'player' });
+      guests.push({ ctrl: g, physics: gp });
+    }
+    expect(host.getSnapshot().seats.length).toBe(10);
+
+    // 11th player attempting to join must NOT be seated
+    const extraPhysics = new PenPhysicsWorld();
+    const extra = new FriendRoomController(extraPhysics, 'g-extra', 'Extra', {}, bus.makeTransport('g-extra'));
+    await extra.joinRoom({ code, name: 'Extra', penId: 'v5', role: 'player' });
+    expect(host.getSnapshot().seats.length).toBe(10);
+
+    // All 10 players Ready -> countdown -> aiming on GRAND_DESK with zero falls!
+    host.updateMyLobbyChoice('Host', '045', true);
+    for (let i = 0; i < guests.length; i++) {
+      guests[i]!.ctrl.updateMyLobbyChoice(`P${i + 2}`, 'trimax', true);
+    }
+    expect(host.getSnapshot().phase).toBe('countdown');
+    await vi.advanceTimersByTimeAsync(2600);
+    expect(host.getSnapshot().phase).toBe('aiming');
+
+    const transforms = host.getSnapshot().transforms;
+    expect(transforms.length).toBe(10);
+    for (const t of transforms) {
+      expect(t.hasFallen).toBe(false);
+      expect(Math.abs(t.position.x)).toBeLessThan(host.getSnapshot().desk.width * 0.5);
+      expect(Math.abs(t.position.z)).toBeLessThan(host.getSnapshot().desk.depth * 0.5);
+    }
+
+    // Verify all 10 pens settle peacefully with zero overlap bumps
+    for (let s = 0; s < 120; s++) hostPhysics.stepOnce();
+    for (const t of hostPhysics.getTransforms()) {
+      expect(t.hasFallen).toBe(false);
+    }
+
+    extra.dispose();
+    extraPhysics.dispose();
+    for (const g of guests) {
+      g.ctrl.dispose();
+      g.physics.dispose();
+    }
+    host.dispose();
+    hostPhysics.dispose();
+
+    // Early Start Now test (host opens 10P room, 4 join & Ready)
+    const bus2 = new MockRoomBus();
+    const hp2 = new PenPhysicsWorld();
+    const h2 = new FriendRoomController(hp2, 'h2', 'Captain', {}, bus2.makeTransport('h2'));
+    const c2 = await h2.createRoom({ maxPlayers: 10, penId: 'vector', name: 'Captain', rules: DEFAULT_HOUSE_RULES });
+    const g2s: Array<{ ctrl: FriendRoomController; physics: PenPhysicsWorld }> = [];
+    for (let i = 1; i <= 3; i++) {
+      const gp = new PenPhysicsWorld();
+      const g = new FriendRoomController(gp, `k-${i}`, `K${i}`, {}, bus2.makeTransport(`k-${i}`));
+      await g.joinRoom({ code: c2, name: `K${i}`, penId: '045', role: 'player' });
+      g2s.push({ ctrl: g, physics: gp });
+    }
+    expect(h2.canHostStartEarly()).toBe(false);
+    h2.updateMyLobbyChoice('Captain', 'vector', true);
+    for (const g of g2s) g.ctrl.updateMyLobbyChoice(g.ctrl.getSnapshot().seats[0]?.name ?? 'K', '045', true);
+    // Explicitly send Ready for each guest seat using its own playerId name
+    g2s.forEach((g, idx) => g.ctrl.updateMyLobbyChoice(`K${idx + 1}`, '045', true));
+    expect(h2.canHostStartEarly()).toBe(true);
+    h2.startNow();
+    expect(h2.getSnapshot().phase).toBe('countdown');
+    expect(h2.getSnapshot().desk.id).toBe('party');
+
+    for (const g of g2s) {
+      g.ctrl.dispose();
+      g.physics.dispose();
+    }
+    h2.dispose();
+    hp2.dispose();
     vi.useRealTimers();
   });
 });

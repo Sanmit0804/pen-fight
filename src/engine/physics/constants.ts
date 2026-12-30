@@ -50,7 +50,7 @@ export const STANDARD_DESK: DeskSpec = {
   floorY: -0.74,
 };
 
-/** Wider 4–6 player local party desk */
+/** Wider 4–6 player party desk */
 export const PARTY_DESK: DeskSpec = {
   id: 'party',
   width: 1.35,
@@ -63,8 +63,23 @@ export const PARTY_DESK: DeskSpec = {
   floorY: -0.74,
 };
 
+/** Grand 7–10 player online/party desk */
+export const GRAND_DESK: DeskSpec = {
+  id: 'grand',
+  width: 1.72,
+  depth: 1.02,
+  thickness: 0.04,
+  edgeBevel: 0.0028,
+  friction: 0.20,
+  staticFrictionFactor: 1.24,
+  restitution: 0.16,
+  floorY: -0.74,
+};
+
 export function getDeskForPlayerCount(playerCount: number): DeskSpec {
-  return playerCount >= 4 ? PARTY_DESK : STANDARD_DESK;
+  if (playerCount >= 7) return GRAND_DESK;
+  if (playerCount >= 4) return PARTY_DESK;
+  return STANDARD_DESK;
 }
 
 /**
@@ -95,9 +110,19 @@ export function computeRoundSpawnSlots(
       const z = Math.sin(angle) * rz;
       baseSlots.push({ x, z, yaw: -angle, roll: 0 });
     }
-  } else {
+  } else if (playerCount <= 6) {
     const rx = desk.width * 0.30;
     const rz = desk.depth * 0.255;
+    for (let i = 0; i < playerCount; i++) {
+      const angle = Math.PI / 2 + (i * 2 * Math.PI) / playerCount;
+      const x = Math.cos(angle) * rx;
+      const z = Math.sin(angle) * rz;
+      baseSlots.push({ x, z, yaw: -angle, roll: 0 });
+    }
+  } else {
+    // 7–10 players: wider oval with generous tangential spacing (~30cm center-to-center) so zero pens touch
+    const rx = desk.width * 0.37;
+    const rz = desk.depth * 0.34;
     for (let i = 0; i < playerCount; i++) {
       const angle = Math.PI / 2 + (i * 2 * Math.PI) / playerCount;
       const x = Math.cos(angle) * rx;

@@ -16,7 +16,7 @@ Open `http://localhost:5173` on desktop or your phone (same Wi-Fi network — Vi
   - **2P Duel**: standard wooden desk (`1.0m × 0.62m`), Best of 5 (first to 3), rotating opening turn & spawn sides.
   - **3P Desk**: standard desk, sequential *Last Pen Standing*, first to 3 wins.
   - **4–6P Party**: wider wooden desk (`1.35m × 0.80m`), *Last Pen Standing*, first to 2 wins, landscape/fullscreen friendly, cumulative **Series Standings** with **Save & Resume** in `localStorage`.
-- **Private Online Friend Rooms (2–3 players + Watch Link)**
+- **Private Online Friend Rooms (2–10 players + Watch Link)**
   - Generates both a live shareable URL (`/?room=XXXXXX`) **and** a 6-character manual Room Code (omits ambiguous `0`, `O`, `1`, `I`).
   - Optional read-only spectator watch link (`/?watch=XXXXXX`) with live reactions (`👏`, `😱`, `🔥`, `😅`).
   - Ready gating (switching pens resets Ready), `3-2-1` countdown + school bell, deterministic fixed-timestep playback (`SHOT_ACCEPTED`), host-authoritative transform reconciliation (`TURN_SETTLED`), 30s turn timer (skip on 1st timeout, forfeit on 2nd consecutive), 45s disconnect grace pause/recovery, and synchronized instant Rematch.

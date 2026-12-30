@@ -165,8 +165,17 @@ export function buildClassroomEnvironment(initialDesk: DeskSpec): ClassroomEnvir
     currentDeskId = desk.id;
     clearDeskMeshes();
 
-    const isParty = desk.id === 'party';
+    const isParty = desk.id === 'party' || desk.id === 'grand';
     deskTextures = createDeskTextures(isParty);
+
+    // Widen shadow frustum slightly when switching to the Grand 7–10P desk
+    const shX = desk.id === 'grand' ? 1.3 : 1.1;
+    const shY = desk.id === 'grand' ? 1.05 : 0.95;
+    keyLight.shadow.camera.left = -shX;
+    keyLight.shadow.camera.right = shX;
+    keyLight.shadow.camera.top = shY;
+    keyLight.shadow.camera.bottom = -shY;
+    keyLight.shadow.camera.updateProjectionMatrix();
 
     const sideWoodMat = new THREE.MeshStandardMaterial({
       color: '#6d4728',

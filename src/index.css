@@ -745,6 +745,41 @@ select {
 }
 
 /* ==================== Setup & Lobby Helpers ==================== */
+.board-scores.crowded {
+  gap: 3px 7px;
+}
+
+.board-scores.crowded .score-pill {
+  padding: 0 5px;
+  gap: 4px;
+}
+
+.board-scores.crowded .score-name {
+  font-size: 0.96rem;
+  max-width: 68px;
+}
+
+.board-scores.crowded .score-num {
+  font-size: 1.12rem;
+}
+
+.count-pills-wrap {
+  flex-wrap: wrap;
+}
+
+.count-pill-compact {
+  flex: 1 0 calc(20% - 6px);
+  min-width: 44px;
+  min-height: 34px;
+  font-size: 0.84rem;
+}
+
+.lobby-seat-list-scroll {
+  max-height: 248px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+
 .count-pills {
   display: flex;
   gap: 6px;

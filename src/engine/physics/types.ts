@@ -16,7 +16,7 @@ export interface Quat {
 export type PenPartKind = 'barrel' | 'grip' | 'cap' | 'clip' | 'tail' | 'button' | 'collar';
 
 export interface DeskSpec {
-  id: 'standard' | 'party';
+  id: 'standard' | 'party' | 'grand';
   /** Total playable top width along X (meters) */
   width: number;
   /** Total playable top depth along Z (meters) */

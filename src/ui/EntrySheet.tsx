@@ -86,7 +86,7 @@ export function EntrySheet({
         <div className="mode-card">
           <div className="mode-card-head">
             <span className="mode-card-title">Friend Room</span>
-            <span className="mode-card-meta">2–3 players · private link / code</span>
+            <span className="mode-card-meta">2–10 players · private link / code</span>
           </div>
           <div style={{ fontSize: '0.82rem', color: '#455060', marginTop: 4 }}>
             Share an invite link or 6-character code — no login needed.

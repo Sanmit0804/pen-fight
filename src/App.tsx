@@ -302,7 +302,7 @@ export function App() {
   }, [showReaction, teardownControllers]);
 
   const handleCreateFriendRoom = useCallback(
-    async (opts: { name: string; maxPlayers: 2 | 3; penId: PenId; rules: HouseRules }) => {
+    async (opts: { name: string; maxPlayers: number; penId: PenId; rules: HouseRules }) => {
       const ctrl = attachFriendController();
       if (!ctrl) return;
       setRoomError(null);
@@ -428,6 +428,10 @@ export function App() {
           myPlayerId={myPlayerIdRef.current}
           transportKind={friendCtrlRef.current.getTransportKind()}
           maxPlayers={friendCtrlRef.current.getMaxPlayers()}
+          canStartEarly={friendCtrlRef.current.canHostStartEarly()}
+          onStartNow={() => {
+            friendCtrlRef.current?.startNow();
+          }}
           onUpdateChoice={(name, penId, ready) => {
             friendCtrlRef.current?.updateMyLobbyChoice(name, penId, ready);
           }}

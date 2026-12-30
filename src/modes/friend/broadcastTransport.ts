@@ -1,3 +1,4 @@
+import { clampFriendMaxPlayers } from '@/data/rules';
 import { generateRoomCode, normalizeRoomCode } from '@/utils/roomCode';
 import type {
   RoomJoinResult,
@@ -16,11 +17,11 @@ export class BroadcastChannelTransport implements RoomTransport {
   private peerId = '';
   private callbacks: RoomTransportCallbacks | null = null;
   private isHost = false;
-  private maxPlayers: 2 | 3 = 2;
+  private maxPlayers = 2;
 
   createRoom(opts: {
     code?: string;
-    maxPlayers: 2 | 3;
+    maxPlayers: number;
     peerId: string;
     name: string;
     callbacks: RoomTransportCallbacks;
@@ -30,7 +31,7 @@ export class BroadcastChannelTransport implements RoomTransport {
     this.peerId = opts.peerId;
     this.callbacks = opts.callbacks;
     this.isHost = true;
-    this.maxPlayers = opts.maxPlayers;
+    this.maxPlayers = clampFriendMaxPlayers(opts.maxPlayers);
 
     this.ch = new BroadcastChannel(`penfight:bc:${code}`);
     this.ch.onmessage = (ev) => {
@@ -107,7 +108,7 @@ export class BroadcastChannelTransport implements RoomTransport {
           resolve({
             code,
             hostId: String(msg.hostId ?? msg.fromId),
-            maxPlayers: msg.maxPlayers === 3 ? 3 : 2,
+            maxPlayers: clampFriendMaxPlayers(msg.maxPlayers),
             isHost: false,
             role: opts.role,
             peers: [

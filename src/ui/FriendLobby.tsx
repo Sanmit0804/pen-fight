@@ -2,6 +2,10 @@ import { useState } from 'react';
 import { getPenById, getPenDisplayName, type PenId } from '@/data/pens';
 import {
   DEFAULT_HOUSE_RULES,
+  getDeskTierLabel,
+  getTargetWinsForPlayerCount,
+  MAX_FRIEND_PLAYERS,
+  MIN_FRIEND_PLAYERS,
   SPECTATOR_MODE_ENABLED,
   type DoubleOutRule,
   type EdgeRule,
@@ -20,7 +24,7 @@ interface FriendSetupProps {
   joinCode?: string;
   isSpectator?: boolean;
   error?: string | null;
-  onCreate: (opts: { name: string; maxPlayers: 2 | 3; penId: PenId; rules: HouseRules }) => void;
+  onCreate: (opts: { name: string; maxPlayers: number; penId: PenId; rules: HouseRules }) => void;
   onJoin: (opts: { name: string; code: string; penId: PenId; role: 'player' | 'spectator' }) => void;
   onBack: () => void;
   onSwitchToCreate?: () => void;
@@ -39,7 +43,7 @@ export function FriendSetupCard({
   onClickSound,
 }: FriendSetupProps) {
   const [name, setName] = useState(() => loadDisplayName() || '');
-  const [maxPlayers, setMaxPlayers] = useState<2 | 3>(2);
+  const [maxPlayers, setMaxPlayers] = useState<number>(2);
   const [penId, setPenId] = useState<PenId>('045');
   const [rules, setRules] = useState<HouseRules>({ ...DEFAULT_HOUSE_RULES });
   const [showRules, setShowRules] = useState(false);
@@ -122,21 +126,37 @@ export function FriendSetupCard({
 
           {mode === 'create' && (
             <>
-              <div style={{ fontSize: '0.78rem', fontWeight: 700, color: '#1b3668', marginTop: 12 }}>
-                Desk Size
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'baseline',
+                  justifyContent: 'space-between',
+                  gap: 8,
+                  marginTop: 12,
+                }}
+              >
+                <span style={{ fontSize: '0.78rem', fontWeight: 700, color: '#1b3668' }}>
+                  Room Size (2–10 Players)
+                </span>
+                <span style={{ fontSize: '0.72rem', color: '#475569' }}>
+                  {getDeskTierLabel(maxPlayers)} · First to {getTargetWinsForPlayerCount(maxPlayers)}
+                </span>
               </div>
-              <div className="count-pills">
-                {([2, 3] as const).map((n) => (
+              <div className="count-pills count-pills-wrap">
+                {Array.from(
+                  { length: MAX_FRIEND_PLAYERS - MIN_FRIEND_PLAYERS + 1 },
+                  (_, i) => MIN_FRIEND_PLAYERS + i,
+                ).map((n) => (
                   <button
                     key={n}
                     type="button"
-                    className={`count-pill ${maxPlayers === n ? 'active' : ''}`}
+                    className={`count-pill count-pill-compact ${maxPlayers === n ? 'active' : ''}`}
                     onClick={() => {
                       onClickSound();
                       setMaxPlayers(n);
                     }}
                   >
-                    {n}-Player Desk {n === 2 ? '(Bo5 Duel)' : '(Last Pen)'}
+                    {n}P
                   </button>
                 ))}
               </div>
@@ -256,7 +276,9 @@ interface FriendLobbyProps {
   snapshot: MatchStateSnapshot;
   myPlayerId: string;
   transportKind: 'supabase' | 'ws-relay' | 'broadcast';
-  maxPlayers: 2 | 3;
+  maxPlayers: number;
+  canStartEarly?: boolean;
+  onStartNow?: () => void;
   onUpdateChoice: (name: string, penId: PenId, ready: boolean) => void;
   onLeave: () => void;
   onClickSound: () => void;
@@ -267,6 +289,8 @@ export function FriendLobby({
   myPlayerId,
   transportKind,
   maxPlayers,
+  canStartEarly = false,
+  onStartNow,
   onUpdateChoice,
   onLeave,
   onClickSound,
@@ -373,76 +397,92 @@ export function FriendLobby({
         </div>
 
         <div style={{ fontSize: '0.78rem', fontWeight: 700, color: '#1b3668', marginBottom: 6 }}>
-          Seated Players ({snapshot.seats.length}/{maxPlayers})
+          Seated Players ({snapshot.seats.length}/{maxPlayers}) · {getDeskTierLabel(maxPlayers)}
         </div>
 
-        {snapshot.seats.map((seat) => {
-          const isMe = seat.playerId === myPlayerId;
-          const pen = getPenById(seat.penId);
-          return (
-            <div key={seat.playerId} className={`lobby-seat-card ${seat.ready ? 'ready' : ''}`}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-                <span className={`conn-dot ${seat.connected ? '' : 'off'}`} />
-                <div style={{ minWidth: 0 }}>
-                  <div style={{ fontWeight: 700, fontSize: '0.9rem', color: '#1d2430' }}>
-                    {seat.name} {isMe ? '(You)' : ''}
-                  </div>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 2 }}>
-                    <PenPreviewSvg pen={pen} width={72} height={16} />
-                    <span style={{ fontSize: '0.72rem', color: '#455060' }}>
-                      {getPenDisplayName(pen)}
-                    </span>
+        <div className={maxPlayers > 4 ? 'lobby-seat-list-scroll' : ''}>
+          {snapshot.seats.map((seat) => {
+            const isMe = seat.playerId === myPlayerId;
+            const pen = getPenById(seat.penId);
+            return (
+              <div key={seat.playerId} className={`lobby-seat-card ${seat.ready ? 'ready' : ''}`}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                  <span className={`conn-dot ${seat.connected ? '' : 'off'}`} />
+                  <div style={{ minWidth: 0 }}>
+                    <div style={{ fontWeight: 700, fontSize: '0.88rem', color: '#1d2430' }}>
+                      {seat.name} {isMe ? '(You)' : ''}
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6, marginTop: 2 }}>
+                      <PenPreviewSvg pen={pen} width={68} height={16} />
+                      <span style={{ fontSize: '0.72rem', color: '#455060' }}>
+                        {getPenDisplayName(pen)}
+                      </span>
+                    </div>
                   </div>
                 </div>
-              </div>
 
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
-                {isMe && (
-                  <button
-                    type="button"
-                    className="ink-btn ink-btn-secondary"
-                    style={{ minHeight: 30, padding: '0 8px', fontSize: '0.72rem' }}
-                    onClick={() => {
-                      onClickSound();
-                      setPickingPen(true);
-                    }}
-                  >
-                    Pen
-                  </button>
-                )}
-                {isMe ? (
-                  <button
-                    type="button"
-                    className={`ink-btn ${seat.ready ? 'ink-btn-green' : ''}`}
-                    style={{ minHeight: 30, padding: '0 10px', fontSize: '0.74rem' }}
-                    onClick={() => {
-                      onClickSound();
-                      onUpdateChoice(seat.name, seat.penId, !seat.ready);
-                    }}
-                  >
-                    {seat.ready ? 'Ready ✓' : 'Press Ready'}
-                  </button>
-                ) : (
-                  <span style={{ fontSize: '0.76rem', fontWeight: 700, color: seat.ready ? '#1f5c3e' : '#6b7280' }}>
-                    {seat.ready ? 'Ready ✓' : 'Picking...'}
-                  </span>
-                )}
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                  {isMe && (
+                    <button
+                      type="button"
+                      className="ink-btn ink-btn-secondary"
+                      style={{ minHeight: 30, padding: '0 8px', fontSize: '0.72rem' }}
+                      onClick={() => {
+                        onClickSound();
+                        setPickingPen(true);
+                      }}
+                    >
+                      Pen
+                    </button>
+                  )}
+                  {isMe ? (
+                    <button
+                      type="button"
+                      className={`ink-btn ${seat.ready ? 'ink-btn-green' : ''}`}
+                      style={{ minHeight: 30, padding: '0 10px', fontSize: '0.74rem' }}
+                      onClick={() => {
+                        onClickSound();
+                        onUpdateChoice(seat.name, seat.penId, !seat.ready);
+                      }}
+                    >
+                      {seat.ready ? 'Ready ✓' : 'Press Ready'}
+                    </button>
+                  ) : (
+                    <span style={{ fontSize: '0.76rem', fontWeight: 700, color: seat.ready ? '#1f5c3e' : '#6b7280' }}>
+                      {seat.ready ? 'Ready ✓' : 'Picking...'}
+                    </span>
+                  )}
+                </div>
               </div>
+            );
+          })}
+
+          {openSlots > 0 && (
+            <div
+              className="lobby-seat-card"
+              style={{ borderStyle: 'dashed', opacity: 0.68 }}
+            >
+              <span style={{ fontSize: '0.82rem', color: '#4a5568', fontStyle: 'italic' }}>
+                Waiting for {openSlots} more {openSlots === 1 ? 'friend' : 'friends'} to join...
+              </span>
             </div>
-          );
-        })}
+          )}
+        </div>
 
-        {Array.from({ length: openSlots }, (_, i) => (
-          <div
-            key={`empty-${i}`}
-            className="lobby-seat-card"
-            style={{ borderStyle: 'dashed', opacity: 0.65 }}
-          >
-            <span style={{ fontSize: '0.82rem', color: '#4a5568', fontStyle: 'italic' }}>
-              Waiting for friend to join...
-            </span>
+        {canStartEarly && onStartNow && (
+          <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: 10 }}>
+            <button
+              type="button"
+              className="ink-btn ink-btn-green"
+              onClick={() => {
+                onClickSound();
+                onStartNow();
+              }}
+            >
+              Start Now ({snapshot.seats.length} Ready) →
+            </button>
           </div>
-        ))}
+        )}
 
         <div style={{ fontSize: '0.71rem', color: '#5b6677', marginTop: 8 }}>
           {transportKind === 'supabase'

@@ -74,7 +74,7 @@ export function BlackboardHUD({
             ≡
           </button>
 
-          <div className="board-scores">
+          <div className={`board-scores ${snapshot.seats.length >= 6 ? 'crowded' : ''}`}>
             {isTwoPlayer ? (
               <>
                 {snapshot.seats[0] && (

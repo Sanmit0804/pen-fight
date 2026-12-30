@@ -1,6 +1,15 @@
-import type { PenId } from '@/data/pens';
-import { DEFAULT_HOUSE_RULES, getTargetWinsForPlayerCount, type HouseRules } from '@/data/rules';
-import { computeRoundSpawnSlots, STANDARD_DESK } from '@/engine/physics/constants';
+import { PEN_ROSTER, type PenId } from '@/data/pens';
+import {
+  clampFriendMaxPlayers,
+  DEFAULT_HOUSE_RULES,
+  getTargetWinsForPlayerCount,
+  type HouseRules,
+} from '@/data/rules';
+import {
+  computeRoundSpawnSlots,
+  getDeskForPlayerCount,
+  STANDARD_DESK,
+} from '@/engine/physics/constants';
 import { PenPhysicsWorld } from '@/engine/physics/physicsWorld';
 import type { PenBodyTransform, ShotInput } from '@/engine/physics/types';
 import {
@@ -36,7 +45,7 @@ export interface FriendControllerCallbacks {
 }
 
 /**
- * Online Private Friend Room controller (2–3 players + optional read-only watch spectators).
+ * Online Private Friend Room controller (2–10 players + optional read-only watch spectators).
  * Combines:
  * - Deterministic fixed-timestep real-time playback on every client (`SHOT_ACCEPTED`)
  * - Host-authoritative turn validation, monotonic turnNumber, & settled transform reconciliation (`TURN_SETTLED`)
@@ -54,7 +63,7 @@ export class FriendRoomController implements GameModeController {
   private isHost = false;
   private isSpectator = false;
   private roomCode = '';
-  private maxPlayers: 2 | 3 = 2;
+  private maxPlayers = 2;
   private callbacks: FriendControllerCallbacks;
   private listeners = new Set<(snap: MatchStateSnapshot) => void>();
   private snap: MatchStateSnapshot;
@@ -120,8 +129,25 @@ export class FriendRoomController implements GameModeController {
     return this.roomCode;
   }
 
-  getMaxPlayers(): 2 | 3 {
+  getMaxPlayers(): number {
     return this.maxPlayers;
+  }
+
+  canHostStartEarly(): boolean {
+    if (!this.isHost || this.snap.phase !== 'lobby') return false;
+    return (
+      this.snap.seats.length >= 2 &&
+      this.snap.seats.length < this.maxPlayers &&
+      this.snap.seats.every((s) => s.ready && s.connected)
+    );
+  }
+
+  startNow(): void {
+    if (!this.canHostStartEarly()) return;
+    this.maxPlayers = clampFriendMaxPlayers(this.snap.seats.length);
+    this.snap.targetWins = getTargetWinsForPlayerCount(this.maxPlayers);
+    this.snap.desk = getDeskForPlayerCount(this.maxPlayers);
+    this.beginCountdownAndRound();
   }
 
   private emit(): void {
@@ -151,19 +177,19 @@ export class FriendRoomController implements GameModeController {
   }
 
   async createRoom(opts: {
-    maxPlayers: 2 | 3;
+    maxPlayers: number;
     penId: PenId;
     name: string;
     rules: HouseRules;
   }): Promise<string> {
     this.playerName = sanitizeNameOrFallback(opts.name, 'Host');
-    this.maxPlayers = opts.maxPlayers;
+    this.maxPlayers = clampFriendMaxPlayers(opts.maxPlayers);
     this.isSpectator = false;
 
     let joined;
     try {
       joined = await this.transport.createRoom({
-        maxPlayers: opts.maxPlayers,
+        maxPlayers: this.maxPlayers,
         peerId: this.playerId,
         name: this.playerName,
         callbacks: this.buildTransportCallbacks(),
@@ -176,7 +202,7 @@ export class FriendRoomController implements GameModeController {
         this.transport = createFallbackBroadcastTransport();
         this.transportKind = this.transport.kind;
         joined = await this.transport.createRoom({
-          maxPlayers: opts.maxPlayers,
+          maxPlayers: this.maxPlayers,
           peerId: this.playerId,
           name: this.playerName,
           callbacks: this.buildTransportCallbacks(),
@@ -194,8 +220,9 @@ export class FriendRoomController implements GameModeController {
       isHost: true,
       isSpectator: false,
       phase: 'lobby',
+      desk: getDeskForPlayerCount(this.maxPlayers),
       rules: { ...opts.rules },
-      targetWins: getTargetWinsForPlayerCount(opts.maxPlayers),
+      targetWins: getTargetWinsForPlayerCount(this.maxPlayers),
       thoughtSeed: Math.floor(Math.random() * 100),
       seats: [
         {
@@ -253,7 +280,9 @@ export class FriendRoomController implements GameModeController {
     }
 
     this.roomCode = joined.code;
-    this.maxPlayers = joined.maxPlayers === 3 ? 3 : 2;
+    this.maxPlayers = clampFriendMaxPlayers(joined.maxPlayers);
+    this.snap.desk = getDeskForPlayerCount(this.maxPlayers);
+    this.snap.targetWins = getTargetWinsForPlayerCount(this.maxPlayers);
     this.isHost = joined.isHost;
     this.snap.roomCode = joined.code;
     this.snap.isHost = this.isHost;
@@ -372,7 +401,8 @@ export class FriendRoomController implements GameModeController {
   }
 
   private applyFullState(state: RoomFullState): void {
-    this.maxPlayers = state.maxPlayers === 3 ? 3 : 2;
+    this.maxPlayers = clampFriendMaxPlayers(state.maxPlayers);
+    this.snap.desk = getDeskForPlayerCount(Math.max(this.maxPlayers, state.seats.length));
     this.snap.phase = state.phase;
     this.snap.rules = state.rules;
     this.snap.targetWins = state.targetWins;
@@ -439,7 +469,7 @@ export class FriendRoomController implements GameModeController {
 
     if (this.snap.phase === 'lobby' && this.snap.seats.length < this.maxPlayers) {
       const seatIndex = this.snap.seats.length;
-      const defaultPen: PenId = seatIndex === 1 ? 'trimax' : 'vector';
+      const defaultPen: PenId = PEN_ROSTER[seatIndex % PEN_ROSTER.length]!.id;
       this.snap.seats = [
         ...this.snap.seats,
         {
@@ -652,7 +682,9 @@ export class FriendRoomController implements GameModeController {
   }
 
   private spawnLocalPhysicsFromSeats(roundNumber: number): void {
-    const slots = computeRoundSpawnSlots(this.snap.seats.length, this.snap.desk, roundNumber - 1);
+    const desk = getDeskForPlayerCount(this.snap.seats.length);
+    this.snap.desk = desk;
+    const slots = computeRoundSpawnSlots(this.snap.seats.length, desk, roundNumber - 1);
     const spawns = this.snap.seats.map((s, idx) => ({
       seatIndex: s.seatIndex,
       penId: s.penId,
@@ -660,7 +692,7 @@ export class FriendRoomController implements GameModeController {
       z: slots[idx]!.z,
       yaw: slots[idx]!.yaw,
     }));
-    this.physics.resetWorld(this.snap.desk, spawns);
+    this.physics.resetWorld(desk, spawns);
     this.snap.seats = this.snap.seats.map((s) => ({ ...s, eliminated: false }));
     this.snap.transforms = this.physics.getTransforms();
   }

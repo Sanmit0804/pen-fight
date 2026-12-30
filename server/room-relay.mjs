@@ -4,8 +4,16 @@ import { URL } from 'node:url';
 
 const CODE_CHARS = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 const ROOM_TTL_MS = 30 * 60 * 1000;
-const MAX_PAYLOAD_BYTES = 32 * 1024;
+const MAX_PAYLOAD_BYTES = 64 * 1024;
 const MAX_ROOMS = 500;
+const MIN_ROOM_PLAYERS = 2;
+const MAX_ROOM_PLAYERS = 10;
+
+function clampMaxPlayers(raw) {
+  const n = Math.floor(Number(raw));
+  if (!Number.isFinite(n)) return MIN_ROOM_PLAYERS;
+  return Math.max(MIN_ROOM_PLAYERS, Math.min(MAX_ROOM_PLAYERS, n));
+}
 
 function generateCode(existing) {
   for (let attempt = 0; attempt < 100; attempt++) {
@@ -165,7 +173,7 @@ export function attachRoomRelay(server, path = '/ws/rooms') {
             return;
           }
           detachCurrent();
-          const maxPlayers = msg.maxPlayers === 3 ? 3 : 2;
+          const maxPlayers = clampMaxPlayers(msg.maxPlayers);
           const peerId = typeof msg.peerId === 'string' ? msg.peerId.slice(0, 64) : '';
           if (!peerId) {
             sendJson(ws, { type: 'error', reason: 'bad_peer', message: 'Missing player ID.' });
@@ -255,7 +263,7 @@ export function attachRoomRelay(server, path = '/ws/rooms') {
           if (!room || room.hostId !== activePeerId) return;
           if (typeof msg.phase === 'string') room.phase = msg.phase;
           if (typeof msg.hostName === 'string') room.hostName = sanitizeLabel(msg.hostName, room.hostName);
-          if (msg.maxPlayers === 2 || msg.maxPlayers === 3) room.maxPlayers = msg.maxPlayers;
+          if (msg.maxPlayers !== undefined) room.maxPlayers = clampMaxPlayers(msg.maxPlayers);
           room.lastActivity = Date.now();
           break;
         }

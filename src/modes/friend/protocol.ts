@@ -1,6 +1,6 @@
 import type { PenId } from '@/data/pens';
 import type { HouseRules } from '@/data/rules';
-import type { PenBodyTransform } from '@/engine/physics/types';
+import type { ArenaId, PenBodyTransform } from '@/engine/physics/types';
 import type { MatchPhase, MatchSeat, RoundOutcome } from '@/modes/types';
 
 export interface OpenRoomSummary {
@@ -29,6 +29,7 @@ export interface RoomFullState {
   maxPlayers: number;
   phase: MatchPhase;
   rules: HouseRules;
+  arenaId?: ArenaId;
   targetWins: number;
   roundNumber: number;
   turnNumber: number;

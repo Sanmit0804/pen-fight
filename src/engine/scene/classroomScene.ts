@@ -1,30 +1,35 @@
 import * as THREE from 'three';
-import type { DeskSpec } from '@/engine/physics/types';
-import { createDeskTextures, createFloorTexture, type DeskTextureSet } from './textures';
+import type { ArenaId, DeskSpec } from '@/engine/physics/types';
+import { createArenaDeskTextures, createFloorTexture, type DeskTextureSet } from './textures';
 
 export interface ClassroomEnvironment {
+  /** Level static classroom (floor, walls, neighbor desks, lighting, dust motes) */
   group: THREE.Group;
+  /** Playable surface pivot group — tilts cleanly around Z for 'tilted-desk' arena */
+  playSurfaceGroup: THREE.Group;
   updateDesk: (desk: DeskSpec) => void;
   updateDust: (timeSec: number) => void;
   dispose: () => void;
 }
 
 /**
- * Builds the photorealistic Indian classroom environment around the playable wooden desk:
- * beveled worn plank desk, steel legs, under-desk shelf, wooden school benches,
- * terrazzo mosaic floor, far green classroom wall, window daylight & floating chalk motes.
+ * Builds the photorealistic Indian classroom environment around the playable surface:
+ * supports Classic Wood, Smooth Glass Table, Rough Bench, Notebook Paper, and Tilted Desk
+ * (with subtle left-leg wedge shims and readable incline against level walls/floor).
  */
 export function buildClassroomEnvironment(initialDesk: DeskSpec): ClassroomEnvironment {
   const group = new THREE.Group();
+  const playSurfaceGroup = new THREE.Group();
   const deskGroup = new THREE.Group();
-  group.add(deskGroup);
+  playSurfaceGroup.add(deskGroup);
+  group.add(playSurfaceGroup);
 
   const staticDisposables: Array<{ dispose: () => void }> = [];
   let deskTextures: DeskTextureSet | null = null;
   let deskDisposables: Array<{ dispose: () => void }> = [];
-  let currentDeskId: string | null = null;
+  let currentDeskKey: string | null = null;
 
-  // Classroom terrazzo floor at y = initialDesk.floorY (-0.74m)
+  // Classroom terrazzo floor at y = initialDesk.floorY (-0.74m) — always level!
   const floorTex = createFloorTexture();
   const floorGeo = new THREE.PlaneGeometry(10, 10);
   const floorMat = new THREE.MeshStandardMaterial({
@@ -39,7 +44,7 @@ export function buildClassroomEnvironment(initialDesk: DeskSpec): ClassroomEnvir
   floorMesh.receiveShadow = true;
   group.add(floorMesh);
 
-  // Subtle green-painted distant school walls to frame classroom mood when orbiting
+  // Distant green-painted school walls (level horizon reference for Tilted Desk!)
   const wallMat = new THREE.MeshStandardMaterial({
     color: '#c7ccb8',
     roughness: 0.92,
@@ -64,7 +69,7 @@ export function buildClassroomEnvironment(initialDesk: DeskSpec): ClassroomEnvir
   dado.position.set(0, initialDesk.floorY + 0.575, -3.18);
   group.add(dado);
 
-  // Background silhouette neighbor school bench/desk behind ours for authentic classroom depth
+  // Background silhouette neighbor school desks for classroom depth
   const farWoodMat = new THREE.MeshStandardMaterial({
     color: '#7a5233',
     roughness: 0.8,
@@ -104,7 +109,7 @@ export function buildClassroomEnvironment(initialDesk: DeskSpec): ClassroomEnvir
   const hemiLight = new THREE.HemisphereLight('#fff4dc', '#6c665a', 0.92);
   group.add(hemiLight);
 
-  // Soft window daylight casting crisp pen shadows on scratched wood
+  // Soft window daylight casting crisp pen shadows on surface
   const keyLight = new THREE.DirectionalLight('#fff2d6', 1.65);
   keyLight.position.set(-1.35, 2.25, 1.05);
   keyLight.castShadow = true;
@@ -120,7 +125,7 @@ export function buildClassroomEnvironment(initialDesk: DeskSpec): ClassroomEnvir
   keyLight.shadow.radius = 2.6;
   group.add(keyLight);
 
-  // Subtle cool rim fill so chrome clips & P-Vector stainless barrel glint realistically
+  // Subtle cool rim fill so chrome clips & glass tabletop glint crisply
   const rimLight = new THREE.DirectionalLight('#cfe0f5', 0.65);
   rimLight.position.set(1.5, 1.1, -1.1);
   group.add(rimLight);
@@ -161,12 +166,18 @@ export function buildClassroomEnvironment(initialDesk: DeskSpec): ClassroomEnvir
   }
 
   function updateDesk(desk: DeskSpec) {
-    if (currentDeskId === desk.id) return;
-    currentDeskId = desk.id;
+    const arenaId: ArenaId = desk.arenaId ?? 'classic-wood';
+    const key = `${desk.id}:${arenaId}:${desk.tiltDeg ?? 0}`;
+    if (currentDeskKey === key) return;
+    currentDeskKey = key;
     clearDeskMeshes();
 
+    // Tilt the playable group slightly so right side drops visibly lower against level walls/floor
+    const tiltRad = THREE.MathUtils.degToRad(desk.tiltDeg ?? 0);
+    playSurfaceGroup.rotation.set(0, 0, -tiltRad);
+
     const isParty = desk.id === 'party' || desk.id === 'grand';
-    deskTextures = createDeskTextures(isParty);
+    deskTextures = createArenaDeskTextures(arenaId, isParty);
 
     // Widen shadow frustum slightly when switching to the Grand 7–10P desk
     const shX = desk.id === 'grand' ? 1.3 : 1.1;
@@ -177,67 +188,152 @@ export function buildClassroomEnvironment(initialDesk: DeskSpec): ClassroomEnvir
     keyLight.shadow.camera.bottom = -shY;
     keyLight.shadow.camera.updateProjectionMatrix();
 
-    const sideWoodMat = new THREE.MeshStandardMaterial({
-      color: '#6d4728',
-      roughness: 0.78,
-      metalness: 0.02,
-    });
-    const topWoodMat = new THREE.MeshStandardMaterial({
-      map: deskTextures.map,
-      roughnessMap: deskTextures.roughnessMap,
-      bumpMap: deskTextures.bumpMap,
-      bumpScale: 0.0035,
-      roughness: 0.78,
-      metalness: 0.03,
-    });
-    deskDisposables.push(sideWoodMat, topWoodMat);
+    // Tune key/rim light mood subtly per arena
+    if (arenaId === 'glass-table') {
+      rimLight.intensity = 1.05;
+      keyLight.intensity = 1.78;
+    } else if (arenaId === 'rough-bench') {
+      rimLight.intensity = 0.5;
+      keyLight.intensity = 1.5;
+    } else {
+      rimLight.intensity = 0.65;
+      keyLight.intensity = 1.65;
+    }
 
-    // Slight visual chamfer bevel around wooden slab top so overhanging edges look real
+    const sideColor =
+      arenaId === 'glass-table'
+        ? '#7fb6be'
+        : arenaId === 'rough-bench'
+          ? '#432d1c'
+          : '#6d4728';
+
     const topGeo = new THREE.BoxGeometry(desk.width, desk.thickness, desk.depth);
     deskDisposables.push(topGeo);
 
-    // Materials ordered: +X, -X, +Y (top worn plank!), -Y, +Z, -Z
-    const plankMaterials = [
-      sideWoodMat,
-      sideWoodMat,
-      topWoodMat,
-      sideWoodMat,
-      sideWoodMat,
-      sideWoodMat,
-    ];
+    let sideMat: THREE.Material;
+    let topMat: THREE.Material;
+
+    if (arenaId === 'glass-table') {
+      sideMat = new THREE.MeshPhysicalMaterial({
+        color: sideColor,
+        roughness: 0.14,
+        metalness: 0.08,
+        transparent: true,
+        opacity: 0.72,
+      });
+      topMat = new THREE.MeshPhysicalMaterial({
+        map: deskTextures.map,
+        roughnessMap: deskTextures.roughnessMap,
+        bumpMap: deskTextures.bumpMap,
+        bumpScale: 0.0004,
+        roughness: 0.11,
+        metalness: 0.06,
+        clearcoat: 1.0,
+        clearcoatRoughness: 0.06,
+        transparent: true,
+        opacity: 0.84,
+      });
+    } else {
+      sideMat = new THREE.MeshStandardMaterial({
+        color: sideColor,
+        roughness: arenaId === 'rough-bench' ? 0.94 : 0.78,
+        metalness: 0.02,
+      });
+      topMat = new THREE.MeshStandardMaterial({
+        map: deskTextures.map,
+        roughnessMap: deskTextures.roughnessMap,
+        bumpMap: deskTextures.bumpMap,
+        bumpScale:
+          arenaId === 'rough-bench'
+            ? 0.0085
+            : arenaId === 'notebook-paper'
+              ? 0.0018
+              : 0.0035,
+        roughness:
+          arenaId === 'rough-bench'
+            ? 0.94
+            : arenaId === 'notebook-paper'
+              ? 0.91
+              : 0.78,
+        metalness: 0.03,
+      });
+    }
+    deskDisposables.push(sideMat, topMat);
+
+    // Materials ordered: +X, -X, +Y (top arena surface!), -Y, +Z, -Z
+    const plankMaterials = [sideMat, sideMat, topMat, sideMat, sideMat, sideMat];
     const plankMesh = new THREE.Mesh(topGeo, plankMaterials);
     plankMesh.position.y = -desk.thickness * 0.5;
     plankMesh.receiveShadow = true;
     plankMesh.castShadow = true;
     deskGroup.add(plankMesh);
 
-    // Subtle wooden edge highlight trim strip around top perimeter to read edges crisply
+    // Edge highlight trim strip so desk drop-off boundaries read crisply
     const trimGeo = new THREE.EdgesGeometry(topGeo);
     const trimMat = new THREE.LineBasicMaterial({
-      color: '#462a14',
+      color: arenaId === 'glass-table' ? '#e7f9fb' : '#462a14',
       transparent: true,
-      opacity: 0.5,
+      opacity: arenaId === 'glass-table' ? 0.85 : 0.52,
     });
     deskDisposables.push(trimGeo, trimMat);
     const trimLines = new THREE.LineSegments(trimGeo, trimMat);
     trimLines.position.copy(plankMesh.position);
     deskGroup.add(trimLines);
 
-    // Under-desk wooden cubby apron box (authentic Indian school desk!)
-    const apronH = 0.095;
-    const apronGeo = new THREE.BoxGeometry(desk.width - 0.07, apronH, desk.depth - 0.09);
-    const apronMat = new THREE.MeshStandardMaterial({
-      color: '#5a3a21',
-      roughness: 0.84,
-    });
-    deskDisposables.push(apronGeo, apronMat);
-    const apron = new THREE.Mesh(apronGeo, apronMat);
-    apron.position.y = -desk.thickness - apronH * 0.5;
-    apron.castShadow = true;
-    apron.receiveShadow = true;
-    deskGroup.add(apron);
+    // Under-desk support frame: steel crossbars for glass table, classic wooden apron for others
+    if (arenaId === 'glass-table') {
+      const frameMat = new THREE.MeshStandardMaterial({
+        color: '#4e5d66',
+        metalness: 0.72,
+        roughness: 0.34,
+      });
+      const railGeoLong = new THREE.BoxGeometry(desk.width - 0.12, 0.022, 0.022);
+      const railGeoCross = new THREE.BoxGeometry(0.022, 0.022, desk.depth - 0.12);
+      deskDisposables.push(frameMat, railGeoLong, railGeoCross);
+      for (const sz of [-(desk.depth * 0.5 - 0.08), desk.depth * 0.5 - 0.08]) {
+        const rail = new THREE.Mesh(railGeoLong, frameMat);
+        rail.position.set(0, -desk.thickness - 0.011, sz);
+        deskGroup.add(rail);
+      }
+      for (const sx of [-(desk.width * 0.5 - 0.08), 0, desk.width * 0.5 - 0.08]) {
+        const cross = new THREE.Mesh(railGeoCross, frameMat);
+        cross.position.set(sx, -desk.thickness - 0.011, 0);
+        deskGroup.add(cross);
+      }
+    } else {
+      const apronH = 0.095;
+      const apronGeo = new THREE.BoxGeometry(desk.width - 0.07, apronH, desk.depth - 0.09);
+      const apronMat = new THREE.MeshStandardMaterial({
+        color: arenaId === 'rough-bench' ? '#3d2818' : '#5a3a21',
+        roughness: 0.86,
+      });
+      deskDisposables.push(apronGeo, apronMat);
+      const apron = new THREE.Mesh(apronGeo, apronMat);
+      apron.position.y = -desk.thickness - apronH * 0.5;
+      apron.castShadow = true;
+      apron.receiveShadow = true;
+      deskGroup.add(apron);
+    }
 
-    // Painted tubular steel legs
+    // Subtle raised open-notebook paper border rim (purely visual at 1.2mm thickness so physics stays flat)
+    if (arenaId === 'notebook-paper') {
+      const padX = desk.width * 0.045;
+      const padZ = desk.depth * 0.055;
+      const tmpPageBox = new THREE.BoxGeometry(desk.width - padX * 2, 0.002, desk.depth - padZ * 2);
+      const edgeGeo = new THREE.EdgesGeometry(tmpPageBox);
+      tmpPageBox.dispose();
+      const edgeMat = new THREE.LineBasicMaterial({
+        color: '#c9bfaa',
+        transparent: true,
+        opacity: 0.75,
+      });
+      deskDisposables.push(edgeGeo, edgeMat);
+      const pageEdge = new THREE.LineSegments(edgeGeo, edgeMat);
+      pageEdge.position.y = 0.0008;
+      deskGroup.add(pageEdge);
+    }
+
+    // Tubular steel legs
     const legHeight = Math.abs(desk.floorY) - desk.thickness;
     const legGeo = new THREE.CylinderGeometry(0.017, 0.016, legHeight, 10);
     const footGeo = new THREE.CylinderGeometry(0.021, 0.023, 0.02, 10);
@@ -258,16 +354,46 @@ export function buildClassroomEnvironment(initialDesk: DeskSpec): ClassroomEnvir
       }
     }
 
-    // Wooden student bench seat on near side (classic school bench combo)
-    const benchGeo = new THREE.BoxGeometry(desk.width * 0.96, 0.028, 0.23);
-    deskDisposables.push(benchGeo);
-    const benchSeat = new THREE.Mesh(benchGeo, sideWoodMat);
-    benchSeat.position.set(0, -0.32, desk.depth * 0.5 + 0.24);
-    benchSeat.receiveShadow = true;
-    benchSeat.castShadow = true;
-    deskGroup.add(benchSeat);
+    // Visual wooden wedge shims beneath the raised left side of the Tilted Desk
+    if (arenaId === 'tilted-desk' && tiltRad > 0.001) {
+      const wedgeMat = new THREE.MeshStandardMaterial({
+        color: '#d9b97e',
+        roughness: 0.76,
+      });
+      const wedgeGeo = new THREE.BoxGeometry(0.095, 0.068, 0.075);
+      deskDisposables.push(wedgeMat, wedgeGeo);
+      for (const sz of [-lz, lz]) {
+        const wedge = new THREE.Mesh(wedgeGeo, wedgeMat);
+        wedge.position.set(-lx, desk.floorY - 0.026, sz);
+        wedge.rotation.z = tiltRad;
+        wedge.castShadow = true;
+        wedge.receiveShadow = true;
+        deskGroup.add(wedge);
+      }
 
-    // Subtle school chalk/pencil resting far off-desk edge? No — keep play surface visually pure!
+      // Subtle side slope bar along front apron so inclination is clear from 3/4 view
+      const stripGeo = new THREE.BoxGeometry(desk.width * 0.88, 0.007, 0.006);
+      const stripMat = new THREE.MeshBasicMaterial({
+        color: '#f5e8c2',
+        transparent: true,
+        opacity: 0.65,
+      });
+      deskDisposables.push(stripGeo, stripMat);
+      const strip = new THREE.Mesh(stripGeo, stripMat);
+      strip.position.set(0, -desk.thickness * 0.5, desk.depth * 0.5 + 0.004);
+      deskGroup.add(strip);
+    }
+
+    // Classic student bench seat on near side (skip for glass table to highlight clean modern surface)
+    if (arenaId !== 'glass-table') {
+      const benchGeo = new THREE.BoxGeometry(desk.width * 0.96, 0.028, 0.23);
+      deskDisposables.push(benchGeo);
+      const benchSeat = new THREE.Mesh(benchGeo, sideMat);
+      benchSeat.position.set(0, -0.32, desk.depth * 0.5 + 0.24);
+      benchSeat.receiveShadow = true;
+      benchSeat.castShadow = true;
+      deskGroup.add(benchSeat);
+    }
   }
 
   updateDesk(initialDesk);
@@ -290,5 +416,5 @@ export function buildClassroomEnvironment(initialDesk: DeskSpec): ClassroomEnvir
     }
   }
 
-  return { group, updateDesk, updateDust, dispose };
+  return { group, playSurfaceGroup, updateDesk, updateDust, dispose };
 }

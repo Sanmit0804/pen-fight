@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { PenDefinition } from '@/data/pens';
+import type { ArenaId } from '@/engine/physics/types';
 
 function seededRandom(seed: number): () => number {
   let s = seed >>> 0;
@@ -257,6 +258,440 @@ export function createDeskTextures(isPartyDesk: boolean): DeskTextureSet {
       bumpMap.dispose();
     },
   };
+}
+
+/**
+ * Dispatcher building arena-specific PBR surface textures while keeping Classic Wood untouched.
+ */
+export function createArenaDeskTextures(arenaId: ArenaId, isPartyDesk: boolean): DeskTextureSet {
+  switch (arenaId) {
+    case 'glass-table':
+      return createGlassTableTextures(isPartyDesk);
+    case 'rough-bench':
+      return createRoughBenchTextures(isPartyDesk);
+    case 'notebook-paper':
+      return createNotebookPaperTextures(isPartyDesk);
+    case 'tilted-desk':
+      return createTiltedDeskTextures(isPartyDesk);
+    case 'classic-wood':
+    default:
+      return createDeskTextures(isPartyDesk);
+  }
+}
+
+function createGlassTableTextures(isPartyDesk: boolean): DeskTextureSet {
+  const w = isPartyDesk ? 1280 : 1024;
+  const h = isPartyDesk ? 768 : 640;
+
+  const colorCanvas = document.createElement('canvas');
+  colorCanvas.width = w;
+  colorCanvas.height = h;
+  const ctx = colorCanvas.getContext('2d')!;
+
+  const roughCanvas = document.createElement('canvas');
+  roughCanvas.width = w;
+  roughCanvas.height = h;
+  const rctx = roughCanvas.getContext('2d')!;
+
+  const bumpCanvas = document.createElement('canvas');
+  bumpCanvas.width = w;
+  bumpCanvas.height = h;
+  const bctx = bumpCanvas.getContext('2d')!;
+
+  // Cool tempered glass tint gradient
+  const grad = ctx.createLinearGradient(0, 0, w, h);
+  grad.addColorStop(0, '#c6e4e8');
+  grad.addColorStop(0.45, '#d9eef1');
+  grad.addColorStop(0.8, '#b5d6dc');
+  grad.addColorStop(1, '#9fc8cf');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, w, h);
+
+  // Subtle diagonal window sheen bands across the tabletop
+  ctx.save();
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.24)';
+  ctx.beginPath();
+  ctx.moveTo(w * 0.14, 0);
+  ctx.lineTo(w * 0.28, 0);
+  ctx.lineTo(w * 0.04, h);
+  ctx.lineTo(-w * 0.06, h);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.16)';
+  ctx.beginPath();
+  ctx.moveTo(w * 0.34, 0);
+  ctx.lineTo(w * 0.39, 0);
+  ctx.lineTo(w * 0.15, h);
+  ctx.lineTo(w * 0.10, h);
+  ctx.closePath();
+  ctx.fill();
+
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.14)';
+  ctx.beginPath();
+  ctx.moveTo(w * 0.72, 0);
+  ctx.lineTo(w * 0.85, 0);
+  ctx.lineTo(w * 0.58, h);
+  ctx.lineTo(w * 0.45, h);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+
+  // Subtle frosted inner frame band + crisp beveled border highlight
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.55)';
+  ctx.lineWidth = 6;
+  ctx.strokeRect(10, 10, w - 20, h - 20);
+  ctx.strokeStyle = 'rgba(54, 118, 128, 0.32)';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(20, 20, w - 40, h - 40);
+
+  // Subtle center watermark rings so pens moving on clear glass show speed unmistakably
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.25)';
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.arc(w * 0.5, h * 0.5, Math.min(w, h) * 0.16, 0, Math.PI * 2);
+  ctx.stroke();
+
+  // Mirror-smooth roughness map (very glossy center, lightly frosted perimeter)
+  rctx.fillStyle = '#1d1d1d';
+  rctx.fillRect(0, 0, w, h);
+  rctx.strokeStyle = '#686868';
+  rctx.lineWidth = 24;
+  rctx.strokeRect(0, 0, w, h);
+
+  // Flat smooth glass bump
+  bctx.fillStyle = '#808080';
+  bctx.fillRect(0, 0, w, h);
+
+  const map = new THREE.CanvasTexture(colorCanvas);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.anisotropy = 4;
+
+  const roughnessMap = new THREE.CanvasTexture(roughCanvas);
+  roughnessMap.anisotropy = 2;
+
+  const bumpMap = new THREE.CanvasTexture(bumpCanvas);
+  bumpMap.anisotropy = 2;
+
+  return {
+    map,
+    roughnessMap,
+    bumpMap,
+    dispose: () => {
+      map.dispose();
+      roughnessMap.dispose();
+      bumpMap.dispose();
+    },
+  };
+}
+
+function createRoughBenchTextures(isPartyDesk: boolean): DeskTextureSet {
+  const w = isPartyDesk ? 1280 : 1024;
+  const h = isPartyDesk ? 768 : 640;
+  const rng = seededRandom(774109);
+
+  const colorCanvas = document.createElement('canvas');
+  colorCanvas.width = w;
+  colorCanvas.height = h;
+  const ctx = colorCanvas.getContext('2d')!;
+
+  const roughCanvas = document.createElement('canvas');
+  roughCanvas.width = w;
+  roughCanvas.height = h;
+  const rctx = roughCanvas.getContext('2d')!;
+
+  const bumpCanvas = document.createElement('canvas');
+  bumpCanvas.width = w;
+  bumpCanvas.height = h;
+  const bctx = bumpCanvas.getContext('2d')!;
+
+  ctx.fillStyle = '#61442d';
+  ctx.fillRect(0, 0, w, h);
+  rctx.fillStyle = '#dadada'; // very matte rough aged wood
+  rctx.fillRect(0, 0, w, h);
+  bctx.fillStyle = '#808080';
+  bctx.fillRect(0, 0, w, h);
+
+  const plankCount = isPartyDesk ? 4 : 3;
+  const plankH = h / plankCount;
+  const tones = ['#694a31', '#5a3d27', '#63462f', '#523824'];
+
+  for (let p = 0; p < plankCount; p++) {
+    const y0 = p * plankH;
+    ctx.fillStyle = tones[p % tones.length]!;
+    ctx.fillRect(0, y0, w, plankH);
+
+    // Coarse rough wood fibers & heavy dark grain
+    for (let i = 0; i < 260; i++) {
+      const gy = y0 + rng() * plankH;
+      const dark = rng() > 0.28;
+      ctx.strokeStyle = dark
+        ? `rgba(28, 16, 7, ${(0.1 + rng() * 0.18).toFixed(3)})`
+        : `rgba(148, 114, 78, ${(0.05 + rng() * 0.1).toFixed(3)})`;
+      ctx.lineWidth = 1.2 + rng() * 3.0;
+      ctx.beginPath();
+      ctx.moveTo(0, gy);
+      const amp = 2 + rng() * 7;
+      const freq = 0.006 + rng() * 0.012;
+      const phase = rng() * Math.PI * 2;
+      for (let x = 0; x <= w; x += 36) {
+        ctx.lineTo(x, gy + Math.sin(x * freq + phase) * amp);
+      }
+      ctx.stroke();
+
+      bctx.strokeStyle = dark ? 'rgba(65,65,65,0.45)' : 'rgba(175,175,175,0.34)';
+      bctx.lineWidth = ctx.lineWidth;
+      bctx.stroke();
+    }
+
+    // Thick rough plank seam
+    if (p > 0) {
+      ctx.fillStyle = 'rgba(18, 9, 4, 0.78)';
+      ctx.fillRect(0, y0 - 2.5, w, 5);
+      bctx.fillStyle = 'rgba(10, 10, 10, 0.95)';
+      bctx.fillRect(0, y0 - 3, w, 6);
+    }
+  }
+
+  // Deep etched school-bench scratches & carved gouges
+  for (let i = 0; i < 210; i++) {
+    const sx = rng() * w;
+    const sy = rng() * h;
+    const len = 14 + rng() * 68;
+    const ang = (rng() - 0.5) * 1.1;
+    const ex = sx + Math.cos(ang) * len;
+    const ey = sy + Math.sin(ang) * len;
+    ctx.strokeStyle = rng() > 0.5 ? 'rgba(202, 165, 118, 0.24)' : 'rgba(22, 11, 4, 0.34)';
+    ctx.lineWidth = 1.0 + rng() * 1.8;
+    ctx.beginPath();
+    ctx.moveTo(sx, sy);
+    ctx.lineTo(ex, ey);
+    ctx.stroke();
+
+    bctx.strokeStyle = 'rgba(30, 30, 30, 0.65)';
+    bctx.lineWidth = ctx.lineWidth;
+    bctx.stroke();
+  }
+
+  // Weathered matte grain stipple
+  for (let i = 0; i < 1800; i++) {
+    const x = rng() * w;
+    const y = rng() * h;
+    ctx.fillStyle = rng() > 0.5 ? 'rgba(24, 14, 6, 0.16)' : 'rgba(160, 128, 92, 0.10)';
+    ctx.fillRect(x, y, 2 + rng() * 3, 1.5);
+  }
+
+  // Dark aged border vignette
+  const vig = ctx.createRadialGradient(w * 0.5, h * 0.5, w * 0.24, w * 0.5, h * 0.5, w * 0.62);
+  vig.addColorStop(0, 'rgba(0,0,0,0)');
+  vig.addColorStop(1, 'rgba(14,8,3,0.42)');
+  ctx.fillStyle = vig;
+  ctx.fillRect(0, 0, w, h);
+
+  const map = new THREE.CanvasTexture(colorCanvas);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.anisotropy = 4;
+
+  const roughnessMap = new THREE.CanvasTexture(roughCanvas);
+  roughnessMap.anisotropy = 2;
+
+  const bumpMap = new THREE.CanvasTexture(bumpCanvas);
+  bumpMap.anisotropy = 2;
+
+  return {
+    map,
+    roughnessMap,
+    bumpMap,
+    dispose: () => {
+      map.dispose();
+      roughnessMap.dispose();
+      bumpMap.dispose();
+    },
+  };
+}
+
+function createNotebookPaperTextures(isPartyDesk: boolean): DeskTextureSet {
+  const w = isPartyDesk ? 1280 : 1024;
+  const h = isPartyDesk ? 768 : 640;
+  const rng = seededRandom(551029);
+
+  const colorCanvas = document.createElement('canvas');
+  colorCanvas.width = w;
+  colorCanvas.height = h;
+  const ctx = colorCanvas.getContext('2d')!;
+
+  const roughCanvas = document.createElement('canvas');
+  roughCanvas.width = w;
+  roughCanvas.height = h;
+  const rctx = roughCanvas.getContext('2d')!;
+
+  const bumpCanvas = document.createElement('canvas');
+  bumpCanvas.width = w;
+  bumpCanvas.height = h;
+  const bctx = bumpCanvas.getContext('2d')!;
+
+  // Warm wooden desk margin peeking around the large open notebook
+  ctx.fillStyle = '#8b5f3a';
+  ctx.fillRect(0, 0, w, h);
+  rctx.fillStyle = '#bcbcbc';
+  rctx.fillRect(0, 0, w, h);
+  bctx.fillStyle = '#787878';
+  bctx.fillRect(0, 0, w, h);
+
+  const padX = Math.round(w * 0.045);
+  const padY = Math.round(h * 0.055);
+  const nbW = w - padX * 2;
+  const nbH = h - padY * 2;
+  const midX = w * 0.5;
+
+  // Notebook drop shadow onto desk
+  ctx.fillStyle = 'rgba(20, 12, 5, 0.36)';
+  ctx.fillRect(padX + 6, padY + 8, nbW, nbH);
+
+  // Subtle hard cover border peeking out under pages
+  ctx.fillStyle = '#335344';
+  ctx.fillRect(padX - 6, padY - 5, nbW + 12, nbH + 10);
+
+  // Cream ruled pages (slightly warmer near edges)
+  ctx.fillStyle = '#f6f1e3';
+  ctx.fillRect(padX, padY, nbW, nbH);
+
+  // Paper fiber bump & roughness
+  rctx.fillStyle = '#d4d4d4';
+  rctx.fillRect(padX, padY, nbW, nbH);
+  bctx.fillStyle = '#888888';
+  bctx.fillRect(padX, padY, nbW, nbH);
+
+  // Faint horizontal cyan ruled lines across both pages
+  const lineStep = Math.max(22, Math.round(nbH / 20));
+  ctx.strokeStyle = 'rgba(116, 162, 204, 0.62)';
+  ctx.lineWidth = 1.25;
+  for (let y = padY + lineStep * 2; y < padY + nbH - 12; y += lineStep) {
+    ctx.beginPath();
+    ctx.moveTo(padX + 6, y);
+    ctx.lineTo(midX - 6, y);
+    ctx.moveTo(midX + 6, y);
+    ctx.lineTo(padX + nbW - 6, y);
+    ctx.stroke();
+  }
+
+  // Double red margin lines on top header + left side of each page
+  ctx.strokeStyle = 'rgba(204, 86, 86, 0.72)';
+  ctx.lineWidth = 1.8;
+  // Header double rule
+  const hdrY = padY + lineStep * 1.45;
+  ctx.beginPath();
+  ctx.moveTo(padX + 6, hdrY);
+  ctx.lineTo(padX + nbW - 6, hdrY);
+  ctx.moveTo(padX + 6, hdrY + 4);
+  ctx.lineTo(padX + nbW - 6, hdrY + 4);
+  // Left page vertical margin
+  ctx.moveTo(padX + 62, padY + 4);
+  ctx.lineTo(padX + 62, padY + nbH - 4);
+  // Right page vertical margin
+  ctx.moveTo(midX + 58, padY + 4);
+  ctx.lineTo(midX + 58, padY + nbH - 4);
+  ctx.stroke();
+
+  // Center binding gutter shadow & subtle staple stitches
+  const spineGrad = ctx.createLinearGradient(midX - 38, 0, midX + 38, 0);
+  spineGrad.addColorStop(0, 'rgba(90, 72, 48, 0)');
+  spineGrad.addColorStop(0.45, 'rgba(72, 56, 36, 0.16)');
+  spineGrad.addColorStop(0.5, 'rgba(42, 30, 16, 0.42)');
+  spineGrad.addColorStop(0.55, 'rgba(72, 56, 36, 0.16)');
+  spineGrad.addColorStop(1, 'rgba(90, 72, 48, 0)');
+  ctx.fillStyle = spineGrad;
+  ctx.fillRect(midX - 38, padY, 76, nbH);
+
+  // Small metal staples along center fold
+  ctx.fillStyle = '#9ba5ad';
+  for (const frac of [0.22, 0.5, 0.78]) {
+    ctx.fillRect(midX - 2, padY + nbH * frac - 9, 4, 18);
+  }
+
+  // Tiny authentic corner date box & faint pen-fight tally doodle
+  ctx.strokeStyle = 'rgba(116, 162, 204, 0.7)';
+  ctx.lineWidth = 1.2;
+  ctx.strokeRect(padX + nbW - 115, padY + 10, 96, 22);
+  ctx.fillStyle = 'rgba(27, 54, 104, 0.42)';
+  ctx.font = 'italic 13px Georgia, serif';
+  ctx.fillText('Date: ___/___', padX + nbW - 108, padY + 25);
+
+  ctx.fillStyle = 'rgba(27, 54, 104, 0.25)';
+  ctx.font = 'italic 18px Georgia, serif';
+  ctx.fillText('Pg. 42', padX + 18, padY + 28);
+
+  // Soft paper speckles for tactile feel
+  for (let i = 0; i < 1100; i++) {
+    const x = padX + rng() * nbW;
+    const y = padY + rng() * nbH;
+    ctx.fillStyle = 'rgba(120, 100, 70, 0.045)';
+    ctx.fillRect(x, y, 2, 2);
+    bctx.fillStyle = rng() > 0.5 ? 'rgba(148,148,148,0.16)' : 'rgba(115,115,115,0.16)';
+    bctx.fillRect(x, y, 2, 2);
+  }
+
+  const map = new THREE.CanvasTexture(colorCanvas);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.anisotropy = 4;
+
+  const roughnessMap = new THREE.CanvasTexture(roughCanvas);
+  roughnessMap.anisotropy = 2;
+
+  const bumpMap = new THREE.CanvasTexture(bumpCanvas);
+  bumpMap.anisotropy = 2;
+
+  return {
+    map,
+    roughnessMap,
+    bumpMap,
+    dispose: () => {
+      map.dispose();
+      roughnessMap.dispose();
+      bumpMap.dispose();
+    },
+  };
+}
+
+function createTiltedDeskTextures(isPartyDesk: boolean): DeskTextureSet {
+  const base = createDeskTextures(isPartyDesk);
+  const srcCanvas = base.map.image as HTMLCanvasElement;
+  const ctx = srcCanvas.getContext('2d')!;
+  const w = srcCanvas.width;
+  const h = srcCanvas.height;
+
+  // Subtle downhill slope tint (slightly brighter high left, darker low right)
+  const slopeGrad = ctx.createLinearGradient(0, 0, w, 0);
+  slopeGrad.addColorStop(0, 'rgba(255, 244, 214, 0.12)');
+  slopeGrad.addColorStop(0.5, 'rgba(0, 0, 0, 0)');
+  slopeGrad.addColorStop(1, 'rgba(32, 16, 4, 0.22)');
+  ctx.fillStyle = slopeGrad;
+  ctx.fillRect(0, 0, w, h);
+
+  // Subtle chalk downhill chevron arrows near top and bottom margins so gravity direction is unmistakable
+  ctx.save();
+  ctx.strokeStyle = 'rgba(247, 238, 212, 0.42)';
+  ctx.fillStyle = 'rgba(247, 238, 212, 0.48)';
+  ctx.lineWidth = 3;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  for (const ry of [h * 0.12, h * 0.88]) {
+    for (let i = 0; i < 4; i++) {
+      const cx = w * 0.22 + i * (w * 0.18);
+      ctx.beginPath();
+      ctx.moveTo(cx - 12, ry - 11);
+      ctx.lineTo(cx + 4, ry);
+      ctx.lineTo(cx - 12, ry + 11);
+      ctx.stroke();
+    }
+    ctx.font = 'bold 16px Inter, sans-serif';
+    ctx.fillText('SLOPE', w * 0.81, ry + 5);
+  }
+  ctx.restore();
+
+  base.map.needsUpdate = true;
+  return base;
 }
 
 /**

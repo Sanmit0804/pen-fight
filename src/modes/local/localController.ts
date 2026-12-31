@@ -2,7 +2,7 @@ import type { PenId } from '@/data/pens';
 import { getTargetWinsForPlayerCount, type HouseRules } from '@/data/rules';
 import { computeRoundSpawnSlots, getDeskForPlayerCount } from '@/engine/physics/constants';
 import { PenPhysicsWorld } from '@/engine/physics/physicsWorld';
-import type { PenBodyTransform, ShotInput } from '@/engine/physics/types';
+import type { ArenaId, PenBodyTransform, ShotInput } from '@/engine/physics/types';
 import {
   getMatchWinnerSeatIndex,
   getNextOpeningSeatIndex,
@@ -21,14 +21,15 @@ export interface LocalSetupSeat {
 export interface LocalMatchConfig {
   seats: LocalSetupSeat[];
   rules: HouseRules;
+  arenaId?: ArenaId;
   matchesPlayed?: number;
 }
 
 /**
  * Local Pass-and-Play controller supporting 2–6 players on one device:
- * - 2P Duel: standard desk, first to 3, alternating opener & rotated spawns
- * - 3P Desk: standard desk, Last Pen Standing, first to 3
- * - 4–6P Party: wider desk, Last Pen Standing, first to 2, series standings + save/resume
+ * - 2P Duel: standard arena desk, first to 3, alternating opener & rotated spawns
+ * - 3P Desk: standard arena desk, Last Pen Standing, first to 3
+ * - 4–6P Party: wider arena desk, Last Pen Standing, first to 2, series standings + save/resume
  */
 export class LocalMatchController implements GameModeController {
   readonly mode = 'local' as const;
@@ -36,6 +37,9 @@ export class LocalMatchController implements GameModeController {
   private listeners = new Set<(snap: MatchStateSnapshot) => void>();
   private snap: MatchStateSnapshot;
   private roundAdvanceTimer: ReturnType<typeof setTimeout> | null = null;
+  private pendingAdvanceIsReplay: boolean | null = null;
+  private roundAdvancePaused = false;
+  private lastShotShooterSeat = 0;
   private onRoundWinnerCallback?: (winnerName: string, isMatchWin: boolean, isDoubleOut: boolean) => void;
 
   constructor(
@@ -47,7 +51,7 @@ export class LocalMatchController implements GameModeController {
     this.onRoundWinnerCallback = callbacks?.onRoundWinner;
 
     const count = config.seats.length;
-    const desk = getDeskForPlayerCount(count);
+    const desk = getDeskForPlayerCount(count, config.arenaId ?? 'classic-wood');
     const targetWins = getTargetWinsForPlayerCount(count);
 
     saveLocalNames(config.seats.map((s) => s.name));
@@ -130,9 +134,28 @@ export class LocalMatchController implements GameModeController {
     if (shot.seatIndex !== this.snap.activeSeatIndex) return;
     const applied = this.physics.applyShot(shot);
     if (!applied) return;
+    this.lastShotShooterSeat = shot.seatIndex;
     this.snap.phase = 'simulating';
     this.snap.lastOutcome = null;
     this.emit();
+  }
+
+  getLastShotShooterSeat(): number {
+    return this.lastShotShooterSeat;
+  }
+
+  pauseRoundAdvance(): void {
+    this.roundAdvancePaused = true;
+    this.clearTimer();
+  }
+
+  resumeRoundAdvance(): void {
+    this.roundAdvancePaused = false;
+    if (this.pendingAdvanceIsReplay !== null && this.snap.phase === 'round-over') {
+      const isReplay = this.pendingAdvanceIsReplay;
+      this.pendingAdvanceIsReplay = null;
+      this.executeRoundAdvance(isReplay);
+    }
   }
 
   onSimulationSettled(transforms: PenBodyTransform[], droppedOrder: number[]): void {
@@ -212,29 +235,39 @@ export class LocalMatchController implements GameModeController {
 
   private scheduleNextRound(isReplay: boolean): void {
     this.clearTimer();
+    this.pendingAdvanceIsReplay = isReplay;
+    if (this.roundAdvancePaused) return;
     this.roundAdvanceTimer = setTimeout(() => {
-      if (isReplay) {
-        // Keep same opening shooter on replay, fresh safe spawn positions
-        this.snap.activeSeatIndex = this.snap.openingSeatIndex;
-      } else {
-        this.snap.roundNumber += 1;
-        this.snap.openingSeatIndex = getNextOpeningSeatIndex(
-          this.snap.seats.length,
-          this.snap.openingSeatIndex,
-        );
-        this.snap.activeSeatIndex = this.snap.openingSeatIndex;
-        this.snap.thoughtSeed += 1;
-      }
-      this.snap.turnNumber += 1;
-      this.snap.lastOutcome = null;
-      this.spawnRoundPens();
-      this.snap.phase = 'aiming';
-      this.emit();
+      this.executeRoundAdvance(isReplay);
     }, 1550);
+  }
+
+  private executeRoundAdvance(isReplay: boolean): void {
+    this.clearTimer();
+    this.pendingAdvanceIsReplay = null;
+    if (isReplay) {
+      // Keep same opening shooter on replay, fresh safe spawn positions
+      this.snap.activeSeatIndex = this.snap.openingSeatIndex;
+    } else {
+      this.snap.roundNumber += 1;
+      this.snap.openingSeatIndex = getNextOpeningSeatIndex(
+        this.snap.seats.length,
+        this.snap.openingSeatIndex,
+      );
+      this.snap.activeSeatIndex = this.snap.openingSeatIndex;
+      this.snap.thoughtSeed += 1;
+    }
+    this.snap.turnNumber += 1;
+    this.snap.lastOutcome = null;
+    this.spawnRoundPens();
+    this.snap.phase = 'aiming';
+    this.emit();
   }
 
   playAgain(): void {
     this.clearTimer();
+    this.pendingAdvanceIsReplay = null;
+    this.roundAdvancePaused = false;
     this.snap.seats = this.snap.seats.map((s) => ({ ...s, wins: 0, eliminated: false }));
     this.snap.roundNumber = 1;
     this.snap.turnNumber = 1;
@@ -258,6 +291,7 @@ export class LocalMatchController implements GameModeController {
       })),
       matchesPlayed: this.snap.matchesPlayed,
       rules: { ...this.snap.rules },
+      arenaId: this.snap.desk.arenaId ?? 'classic-wood',
       updatedAt: Date.now(),
     };
     saveLocalParty(saved);

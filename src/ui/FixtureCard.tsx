@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { DEFAULT_ARENA_ID } from '@/data/arenas';
 import { DEFAULT_SEAT_PENS, getPenById, getPenDisplayName, type PenId } from '@/data/pens';
 import {
   DEFAULT_HOUSE_RULES,
@@ -7,6 +8,7 @@ import {
   type EdgeRule,
   type HouseRules,
 } from '@/data/rules';
+import type { ArenaId } from '@/engine/physics/types';
 import type { LocalSetupSeat } from '@/modes/local/localController';
 import { validateDisplayName } from '@/utils/sanitize';
 import {
@@ -15,11 +17,17 @@ import {
   loadSavedLocalParty,
   type SavedLocalParty,
 } from '@/utils/storage';
+import { ArenaSelector } from './ArenaSelector';
 import { CompassBox } from './CompassBox';
 import { PenPreviewSvg } from './PenPreviewSvg';
 
 interface FixtureCardProps {
-  onStart: (seats: LocalSetupSeat[], rules: HouseRules, matchesPlayed?: number) => void;
+  onStart: (
+    seats: LocalSetupSeat[],
+    rules: HouseRules,
+    arenaId: ArenaId,
+    matchesPlayed?: number,
+  ) => void;
   onBack: () => void;
   onClickSound: () => void;
 }
@@ -34,6 +42,7 @@ export function FixtureCard({ onStart, onBack, onClickSound }: FixtureCardProps)
     return Array.from({ length: 6 }, (_, i) => stored[i] || DEFAULT_NAMES[i] || `Player ${i + 1}`);
   });
   const [pens, setPens] = useState<PenId[]>(() => [...DEFAULT_SEAT_PENS]);
+  const [arenaId, setArenaId] = useState<ArenaId>(DEFAULT_ARENA_ID);
   const [rules, setRules] = useState<HouseRules>({ ...DEFAULT_HOUSE_RULES });
   const [showRules, setShowRules] = useState(false);
   const [pickingSeat, setPickingSeat] = useState<number | null>(null);
@@ -48,6 +57,7 @@ export function FixtureCard({ onStart, onBack, onClickSound }: FixtureCardProps)
     onStart(
       savedParty.seats.map((s) => ({ name: s.name, penId: s.penId, seriesWins: s.seriesWins })),
       savedParty.rules,
+      savedParty.arenaId ?? DEFAULT_ARENA_ID,
       savedParty.matchesPlayed,
     );
   };
@@ -67,12 +77,12 @@ export function FixtureCard({ onStart, onBack, onClickSound }: FixtureCardProps)
     }
     setError(null);
     onClickSound();
-    onStart(seats, rules, 0);
+    onStart(seats, rules, arenaId, 0);
   };
 
   return (
     <div className="modal-backdrop">
-      <div className="ruled-paper paper-card paper-card-wide">
+      <div className="ruled-paper paper-card paper-card-wide paper-card-fixture">
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
           <div>
             <h2 className="paper-title" style={{ fontSize: '2.15rem' }}>
@@ -181,6 +191,13 @@ export function FixtureCard({ onStart, onBack, onClickSound }: FixtureCardProps)
             );
           })}
         </div>
+
+        {/* Arena Selection */}
+        <ArenaSelector
+          selectedArenaId={arenaId}
+          onSelect={(id) => setArenaId(id)}
+          onClickSound={onClickSound}
+        />
 
         {/* Collapsible Class Rules */}
         <div className="rules-drawer">

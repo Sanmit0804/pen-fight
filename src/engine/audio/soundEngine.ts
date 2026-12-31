@@ -1,5 +1,5 @@
 import { getPenById, type PenId } from '@/data/pens';
-import type { PenPartKind } from '@/engine/physics/types';
+import type { ArenaSoundSurface, PenPartKind } from '@/engine/physics/types';
 import { DEFAULT_AUDIO_PREFS, loadAudioPrefs, saveAudioPrefs, type AudioPrefs } from '@/utils/storage';
 
 type ClipKey =
@@ -42,6 +42,8 @@ export class ClassroomSoundEngine {
   private gameGain: GainNode | null = null;
   private crowdGain: GainNode | null = null;
   private slideGain: GainNode | null = null;
+  private slideFilter: BiquadFilterNode | null = null;
+  private currentSurface: ArenaSoundSurface = 'wood';
   private noiseBuffer: AudioBuffer | null = null;
   private roomLoopStarted = false;
   private prefs: AudioPrefs = { ...DEFAULT_AUDIO_PREFS };
@@ -184,6 +186,25 @@ export class ClassroomSoundEngine {
     lfo.start();
   }
 
+  setSurface(surface: ArenaSoundSurface): void {
+    this.currentSurface = surface;
+    if (!this.ctx || !this.slideFilter) return;
+    const now = this.ctx.currentTime;
+    if (surface === 'glass') {
+      this.slideFilter.frequency.setTargetAtTime(2450, now, 0.08);
+      this.slideFilter.Q.setTargetAtTime(2.6, now, 0.08);
+    } else if (surface === 'rough-wood') {
+      this.slideFilter.frequency.setTargetAtTime(760, now, 0.08);
+      this.slideFilter.Q.setTargetAtTime(1.1, now, 0.08);
+    } else if (surface === 'paper') {
+      this.slideFilter.frequency.setTargetAtTime(1680, now, 0.08);
+      this.slideFilter.Q.setTargetAtTime(0.9, now, 0.08);
+    } else {
+      this.slideFilter.frequency.setTargetAtTime(1150, now, 0.08);
+      this.slideFilter.Q.setTargetAtTime(1.6, now, 0.08);
+    }
+  }
+
   private startSlideLoop(): void {
     if (!this.ctx || !this.gameGain || !this.noiseBuffer) return;
     const src = this.ctx.createBufferSource();
@@ -194,6 +215,7 @@ export class ClassroomSoundEngine {
     bp.type = 'bandpass';
     bp.frequency.value = 1150;
     bp.Q.value = 1.6;
+    this.slideFilter = bp;
 
     this.slideGain = this.ctx.createGain();
     this.slideGain.gain.value = 0;
@@ -202,12 +224,21 @@ export class ClassroomSoundEngine {
     bp.connect(this.slideGain);
     this.slideGain.connect(this.gameGain);
     src.start();
+    this.setSurface(this.currentSurface);
   }
 
   updateSlideSpeed(speed: number): void {
     if (!this.ctx || !this.slideGain) return;
     const norm = Math.max(0, Math.min(1, speed / 1.4));
-    const level = norm > 0.04 ? norm * 0.095 : 0;
+    const surfaceGain =
+      this.currentSurface === 'glass'
+        ? 0.055
+        : this.currentSurface === 'rough-wood'
+          ? 0.125
+          : this.currentSurface === 'paper'
+            ? 0.11
+            : 0.095;
+    const level = norm > 0.04 ? norm * surfaceGain : 0;
     this.slideGain.gain.setTargetAtTime(level, this.ctx.currentTime, 0.03);
   }
 
@@ -240,6 +271,7 @@ export class ClassroomSoundEngine {
     intensity: number,
     partA?: PenPartKind,
     partB?: PenPartKind,
+    rate = 1,
   ): void {
     if (!this.ctx || !this.gameGain) return;
     const a = getPenById(penIdA);
@@ -248,19 +280,21 @@ export class ClassroomSoundEngine {
       partA === 'clip' || partB === 'clip' || partA === 'collar' || partB === 'collar' || partA === 'button' || partB === 'button';
     const hasMetal = a.soundClass === 'metal' || b.soundClass === 'metal' || hitClipOrMetal;
     const vol = Math.max(0.12, Math.min(1, intensity)) * (hitClipOrMetal ? 0.38 : 0.42);
+    const pitchRate = Math.max(0.4, Math.min(1.2, rate));
 
     if (
       this.playClipIfAvailable(
         hasMetal ? 'pen-clack-metal' : 'pen-clack-plastic',
         'game',
         vol,
-        0.92 + Math.random() * 0.16,
+        (0.92 + Math.random() * 0.16) * pitchRate,
       )
     ) {
       return;
     }
 
     const now = this.ctx.currentTime;
+    const durScale = 1 / Math.max(0.5, pitchRate);
     // Short high transient burst for authentic plastic/steel clack
     const osc = this.ctx.createOscillator();
     const osc2 = this.ctx.createOscillator();
@@ -269,23 +303,23 @@ export class ClassroomSoundEngine {
     if (hasMetal) {
       osc.type = 'triangle';
       osc2.type = 'sine';
-      osc.frequency.setValueAtTime(2200 + Math.random() * 300, now);
-      osc2.frequency.setValueAtTime(3480 + Math.random() * 250, now);
+      osc.frequency.setValueAtTime((2200 + Math.random() * 300) * pitchRate, now);
+      osc2.frequency.setValueAtTime((3480 + Math.random() * 250) * pitchRate, now);
       gain.gain.setValueAtTime(vol * 0.9, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.09 * durScale);
     } else {
       osc.type = 'square';
       osc2.type = 'triangle';
-      osc.frequency.setValueAtTime(1450 + Math.random() * 350, now);
-      osc.frequency.exponentialRampToValueAtTime(520, now + 0.025);
-      osc2.frequency.setValueAtTime(980 + Math.random() * 220, now);
+      osc.frequency.setValueAtTime((1450 + Math.random() * 350) * pitchRate, now);
+      osc.frequency.exponentialRampToValueAtTime(520 * pitchRate, now + 0.025 * durScale);
+      osc2.frequency.setValueAtTime((980 + Math.random() * 220) * pitchRate, now);
       gain.gain.setValueAtTime(vol * 0.72, now);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.032);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + 0.032 * durScale);
     }
 
     const filter = this.ctx.createBiquadFilter();
     filter.type = 'bandpass';
-    filter.frequency.value = hasMetal ? 2600 : 1800;
+    filter.frequency.value = (hasMetal ? 2600 : 1800) * pitchRate;
     filter.Q.value = hasMetal ? 2.4 : 1.4;
 
     osc.connect(filter);
@@ -295,49 +329,115 @@ export class ClassroomSoundEngine {
 
     osc.start(now);
     osc2.start(now);
-    osc.stop(now + 0.1);
-    osc2.stop(now + 0.1);
+    osc.stop(now + 0.1 * durScale);
+    osc2.stop(now + 0.1 * durScale);
   }
 
-  playDeskTap(intensity: number): void {
+  playDeskTap(intensity: number, rate = 1): void {
     if (!this.ctx || !this.gameGain) return;
     const now = this.ctx.currentTime;
+    const pitchRate = Math.max(0.42, Math.min(1.2, rate));
+    const durScale = 1 / Math.max(0.5, pitchRate);
+    const surface = this.currentSurface;
+
+    if (surface === 'glass') {
+      // Crystalline high tempered-glass ping
+      const osc = this.ctx.createOscillator();
+      const osc2 = this.ctx.createOscillator();
+      const g = this.ctx.createGain();
+      osc.type = 'sine';
+      osc2.type = 'triangle';
+      osc.frequency.setValueAtTime((1950 + Math.random() * 180) * pitchRate, now);
+      osc2.frequency.setValueAtTime((3120 + Math.random() * 240) * pitchRate, now);
+      g.gain.setValueAtTime(Math.min(0.2, intensity * 0.18), now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.11 * durScale);
+      osc.connect(g);
+      osc2.connect(g);
+      g.connect(this.gameGain);
+      osc.start(now);
+      osc2.start(now);
+      osc.stop(now + 0.12 * durScale);
+      osc2.stop(now + 0.12 * durScale);
+      return;
+    }
+
+    if (surface === 'paper' && this.noiseBuffer) {
+      // Soft muffled paper thud + tiny crisp rustle
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = 1050 * pitchRate;
+      bp.Q.value = 0.8;
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(Math.min(0.18, intensity * 0.16), now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 0.075 * durScale);
+      src.connect(bp);
+      bp.connect(g);
+      g.connect(this.gameGain);
+      src.start(now);
+      src.stop(now + 0.08 * durScale);
+      return;
+    }
+
     const osc = this.ctx.createOscillator();
     const g = this.ctx.createGain();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(180 + Math.random() * 45, now);
-    osc.frequency.exponentialRampToValueAtTime(75, now + 0.05);
-    g.gain.setValueAtTime(Math.min(0.25, intensity * 0.22), now);
-    g.gain.exponentialRampToValueAtTime(0.001, now + 0.06);
+    osc.type = surface === 'rough-wood' ? 'triangle' : 'sine';
+    const baseFreq = surface === 'rough-wood' ? 128 : 180;
+    osc.frequency.setValueAtTime((baseFreq + Math.random() * 40) * pitchRate, now);
+    osc.frequency.exponentialRampToValueAtTime(62 * pitchRate, now + 0.05 * durScale);
+    g.gain.setValueAtTime(Math.min(0.25, intensity * (surface === 'rough-wood' ? 0.28 : 0.22)), now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.065 * durScale);
     osc.connect(g);
     g.connect(this.gameGain);
     osc.start(now);
-    osc.stop(now + 0.065);
+    osc.stop(now + 0.07 * durScale);
   }
 
-  playFloorDrop(intensity: number): void {
+  playSlowMoImpact(intensity: number, rate = 0.55): void {
     if (!this.ctx || !this.gameGain) return;
-    if (this.playClipIfAvailable('pen-drop-floor', 'game', Math.max(0.25, intensity * 0.7))) {
+    const now = this.ctx.currentTime;
+    // Deep cinematic sub-thump for slow-motion replay emphasis
+    const osc = this.ctx.createOscillator();
+    const g = this.ctx.createGain();
+    osc.type = 'sine';
+    const startFreq = 115 * Math.max(0.6, rate);
+    osc.frequency.setValueAtTime(startFreq, now);
+    osc.frequency.exponentialRampToValueAtTime(34, now + 0.34);
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(Math.min(0.28, 0.14 + intensity * 0.14), now + 0.015);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.38);
+    osc.connect(g);
+    g.connect(this.gameGain);
+    osc.start(now);
+    osc.stop(now + 0.4);
+  }
+
+  playFloorDrop(intensity: number, rate = 1): void {
+    if (!this.ctx || !this.gameGain) return;
+    const pitchRate = Math.max(0.45, Math.min(1.15, rate));
+    if (this.playClipIfAvailable('pen-drop-floor', 'game', Math.max(0.25, intensity * 0.7), pitchRate)) {
       return;
     }
     // Classic hollow double-clatter bouncing on classroom terrazzo tiles
     const now = this.ctx.currentTime;
-    [0, 0.085, 0.15].forEach((offset, idx) => {
+    const durScale = 1 / Math.max(0.5, pitchRate);
+    [0, 0.085 * durScale, 0.15 * durScale].forEach((offset, idx) => {
       if (!this.ctx || !this.gameGain) return;
       const t = now + offset;
       const osc = this.ctx.createOscillator();
       const g = this.ctx.createGain();
       osc.type = 'triangle';
-      const freq = 520 + idx * 110 + Math.random() * 60;
+      const freq = (520 + idx * 110 + Math.random() * 60) * pitchRate;
       osc.frequency.setValueAtTime(freq, t);
-      osc.frequency.exponentialRampToValueAtTime(140, t + 0.045);
+      osc.frequency.exponentialRampToValueAtTime(140 * pitchRate, t + 0.045 * durScale);
       const peak = (0.34 - idx * 0.1) * Math.max(0.4, intensity);
       g.gain.setValueAtTime(peak, t);
-      g.gain.exponentialRampToValueAtTime(0.001, t + 0.065);
+      g.gain.exponentialRampToValueAtTime(0.001, t + 0.065 * durScale);
       osc.connect(g);
       g.connect(this.gameGain);
       osc.start(t);
-      osc.stop(t + 0.075);
+      osc.stop(t + 0.075 * durScale);
     });
   }
 

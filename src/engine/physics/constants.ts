@@ -1,4 +1,5 @@
-import type { DeskSpec, SpawnSlot } from './types';
+import { applyArenaToDesk } from '@/data/arenas';
+import type { ArenaId, DeskSpec, SpawnSlot } from './types';
 
 /** Strict fixed physics step (120 Hz) for cross-device determinism */
 export const FIXED_DT = 1 / 120;
@@ -40,6 +41,7 @@ export const RELEASE_SPEED_WEIGHT = 0.22;
 /** Standard 2–3 player school desk (smooth worn varnished wood, crisp 2.8mm bevel for real overhang teeters) */
 export const STANDARD_DESK: DeskSpec = {
   id: 'standard',
+  arenaId: 'classic-wood',
   width: 1.0,
   depth: 0.62,
   thickness: 0.036,
@@ -47,12 +49,22 @@ export const STANDARD_DESK: DeskSpec = {
   friction: 0.20,
   staticFrictionFactor: 1.24,
   restitution: 0.16,
+  penFrictionMult: 1.0,
+  penRestitutionMult: 1.0,
+  linearDampingAdd: 0,
+  angularDampingAdd: 0,
+  rollingResistanceMult: 1.0,
+  tiltDeg: 0,
+  slopeAccelX: 0,
+  slopeAccelZ: 0,
+  soundSurface: 'wood',
   floorY: -0.74,
 };
 
 /** Wider 4–6 player party desk */
 export const PARTY_DESK: DeskSpec = {
   id: 'party',
+  arenaId: 'classic-wood',
   width: 1.35,
   depth: 0.80,
   thickness: 0.038,
@@ -60,12 +72,22 @@ export const PARTY_DESK: DeskSpec = {
   friction: 0.20,
   staticFrictionFactor: 1.24,
   restitution: 0.16,
+  penFrictionMult: 1.0,
+  penRestitutionMult: 1.0,
+  linearDampingAdd: 0,
+  angularDampingAdd: 0,
+  rollingResistanceMult: 1.0,
+  tiltDeg: 0,
+  slopeAccelX: 0,
+  slopeAccelZ: 0,
+  soundSurface: 'wood',
   floorY: -0.74,
 };
 
 /** Grand 7–10 player online/party desk */
 export const GRAND_DESK: DeskSpec = {
   id: 'grand',
+  arenaId: 'classic-wood',
   width: 1.72,
   depth: 1.02,
   thickness: 0.04,
@@ -73,13 +95,22 @@ export const GRAND_DESK: DeskSpec = {
   friction: 0.20,
   staticFrictionFactor: 1.24,
   restitution: 0.16,
+  penFrictionMult: 1.0,
+  penRestitutionMult: 1.0,
+  linearDampingAdd: 0,
+  angularDampingAdd: 0,
+  rollingResistanceMult: 1.0,
+  tiltDeg: 0,
+  slopeAccelX: 0,
+  slopeAccelZ: 0,
+  soundSurface: 'wood',
   floorY: -0.74,
 };
 
-export function getDeskForPlayerCount(playerCount: number): DeskSpec {
-  if (playerCount >= 7) return GRAND_DESK;
-  if (playerCount >= 4) return PARTY_DESK;
-  return STANDARD_DESK;
+export function getDeskForPlayerCount(playerCount: number, arenaId?: ArenaId): DeskSpec {
+  const base = playerCount >= 7 ? GRAND_DESK : playerCount >= 4 ? PARTY_DESK : STANDARD_DESK;
+  if (!arenaId || arenaId === 'classic-wood') return base;
+  return applyArenaToDesk(base, arenaId);
 }
 
 /**

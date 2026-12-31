@@ -72,6 +72,11 @@ export interface AttachedColliderInfo {
   part: PenPartKind;
 }
 
+export interface SurfaceColliderModifiers {
+  frictionMult?: number;
+  restitutionMult?: number;
+}
+
 /**
  * Configure every sub-collider using REAL material density (kg/m³)!
  * Rapier3D computes each part's exact mass AND moment of inertia tensor
@@ -88,7 +93,7 @@ function configureColliderByDensity(
 ): RAPIER.ColliderDesc {
   return desc
     .setDensity(Math.max(100, densityKgM3))
-    .setFriction(Math.min(1.2, Math.max(0.04, friction)))
+    .setFriction(Math.min(1.4, Math.max(0.02, friction)))
     .setFrictionCombineRule(RAPIER.CoefficientCombineRule.Average)
     .setRestitution(Math.min(0.85, Math.max(0.02, restitution)))
     .setRestitutionCombineRule(RAPIER.CoefficientCombineRule.Average)
@@ -110,10 +115,13 @@ export function attachPenColliders(
   world: RAPIER.World,
   body: RAPIER.RigidBody,
   pen: PenDefinition,
+  surfaceMods?: SurfaceColliderModifiers,
 ): AttachedColliderInfo[] {
   const m = getPenPartMetrics(pen);
   const p = pen.physics;
   const d = p.density;
+  const fMult = surfaceMods?.frictionMult ?? 1.0;
+  const rMult = surfaceMods?.restitutionMult ?? 1.0;
   const attached: AttachedColliderInfo[] = [];
 
   const push = (desc: RAPIER.ColliderDesc | null, part: PenPartKind) => {
@@ -127,13 +135,29 @@ export function attachPenColliders(
     const hull = RAPIER.ColliderDesc.convexHull(barrelVerts);
     if (hull) {
       hull.setTranslation(0, 0, m.barrelCenterZ);
-      push(configureColliderByDensity(hull, d.barrel, p.barrelFriction, p.barrelRestitution), 'barrel');
+      push(
+        configureColliderByDensity(
+          hull,
+          d.barrel,
+          p.barrelFriction * fMult,
+          p.barrelRestitution * rMult,
+        ),
+        'barrel',
+      );
     }
   } else {
     const barrelDesc = RAPIER.ColliderDesc.cylinder(m.barrelLen * 0.5, m.barrelRadius)
       .setTranslation(0, 0, m.barrelCenterZ)
       .setRotation(Y_TO_Z_QUAT);
-    push(configureColliderByDensity(barrelDesc, d.barrel, p.barrelFriction, p.barrelRestitution), 'barrel');
+    push(
+      configureColliderByDensity(
+        barrelDesc,
+        d.barrel,
+        p.barrelFriction * fMult,
+        p.barrelRestitution * rMult,
+      ),
+      'barrel',
+    );
   }
 
   // 2. Rubberized grip band (when present)
@@ -143,13 +167,29 @@ export function attachPenColliders(
       const hull = RAPIER.ColliderDesc.convexHull(gripVerts);
       if (hull) {
         hull.setTranslation(0, 0, m.gripCenterZ);
-        push(configureColliderByDensity(hull, d.grip, p.gripFriction, p.gripRestitution), 'grip');
+        push(
+          configureColliderByDensity(
+            hull,
+            d.grip,
+            p.gripFriction * fMult,
+            p.gripRestitution * rMult,
+          ),
+          'grip',
+        );
       }
     } else {
       const gripDesc = RAPIER.ColliderDesc.cylinder(m.gripLen * 0.5, m.gripRadius)
         .setTranslation(0, 0, m.gripCenterZ)
         .setRotation(Y_TO_Z_QUAT);
-      push(configureColliderByDensity(gripDesc, d.grip, p.gripFriction, p.gripRestitution), 'grip');
+      push(
+        configureColliderByDensity(
+          gripDesc,
+          d.grip,
+          p.gripFriction * fMult,
+          p.gripRestitution * rMult,
+        ),
+        'grip',
+      );
     }
   }
 
@@ -157,7 +197,15 @@ export function attachPenColliders(
   const collarDesc = RAPIER.ColliderDesc.cylinder(m.collarLen * 0.5, m.collarRadius)
     .setTranslation(0, 0, m.collarCenterZ)
     .setRotation(Y_TO_Z_QUAT);
-  push(configureColliderByDensity(collarDesc, d.collar, p.capFriction, p.capRestitution), 'collar');
+  push(
+    configureColliderByDensity(
+      collarDesc,
+      d.collar,
+      p.capFriction * fMult,
+      p.capRestitution * rMult,
+    ),
+    'collar',
+  );
 
   // 4. Cap (+Z segment)
   if (m.isTriangular) {
@@ -165,20 +213,44 @@ export function attachPenColliders(
     const hull = RAPIER.ColliderDesc.convexHull(capVerts);
     if (hull) {
       hull.setTranslation(0, 0, m.capCenterZ);
-      push(configureColliderByDensity(hull, d.cap, p.capFriction, p.capRestitution), 'cap');
+      push(
+        configureColliderByDensity(
+          hull,
+          d.cap,
+          p.capFriction * fMult,
+          p.capRestitution * rMult,
+        ),
+        'cap',
+      );
     }
   } else {
     const capDesc = RAPIER.ColliderDesc.cylinder(m.capLen * 0.5, m.capRadius)
       .setTranslation(0, 0, m.capCenterZ)
       .setRotation(Y_TO_Z_QUAT);
-    push(configureColliderByDensity(capDesc, d.cap, p.capFriction, p.capRestitution), 'cap');
+    push(
+      configureColliderByDensity(
+        capDesc,
+        d.cap,
+        p.capFriction * fMult,
+        p.capRestitution * rMult,
+      ),
+      'cap',
+    );
   }
 
   // 5. Rear cap finial / top dome button (+Z extreme)
   const buttonDesc = RAPIER.ColliderDesc.cylinder(m.buttonLen * 0.5, m.buttonRadius)
     .setTranslation(0, 0, m.buttonCenterZ)
     .setRotation(Y_TO_Z_QUAT);
-  push(configureColliderByDensity(buttonDesc, d.button, p.capFriction * 0.95, p.capRestitution), 'button');
+  push(
+    configureColliderByDensity(
+      buttonDesc,
+      d.button,
+      p.capFriction * 0.95 * fMult,
+      p.capRestitution * rMult,
+    ),
+    'button',
+  );
 
   // 6. Flush closed tail end plug (-Z extreme — straight cylinder/prism matching barrel, NO cone!)
   if (m.isTriangular) {
@@ -186,13 +258,29 @@ export function attachPenColliders(
     const tailHull = RAPIER.ColliderDesc.convexHull(tailVerts);
     if (tailHull) {
       tailHull.setTranslation(0, 0, m.tailCenterZ);
-      push(configureColliderByDensity(tailHull, d.tail, p.tailFriction, p.tailRestitution), 'tail');
+      push(
+        configureColliderByDensity(
+          tailHull,
+          d.tail,
+          p.tailFriction * fMult,
+          p.tailRestitution * rMult,
+        ),
+        'tail',
+      );
     }
   } else {
     const tailDesc = RAPIER.ColliderDesc.cylinder(m.tailLen * 0.5, m.barrelRadius)
       .setTranslation(0, 0, m.tailCenterZ)
       .setRotation(Y_TO_Z_QUAT);
-    push(configureColliderByDensity(tailDesc, d.tail, p.tailFriction, p.tailRestitution), 'tail');
+    push(
+      configureColliderByDensity(
+        tailDesc,
+        d.tail,
+        p.tailFriction * fMult,
+        p.tailRestitution * rMult,
+      ),
+      'tail',
+    );
   }
 
   // 7. Physically attached 3-piece POCKET CLIP (+Y on cap) — real material density (steel vs ABS)!
@@ -202,7 +290,15 @@ export function attachPenColliders(
     Math.max(0.0006, m.clipMountLen * 0.5 - 0.0002),
     0.00025,
   ).setTranslation(0, m.clipMountCenterY, m.clipMountCenterZ);
-  push(configureColliderByDensity(mountDesc, d.clip, p.clipFriction, p.clipRestitution), 'clip');
+  push(
+    configureColliderByDensity(
+      mountDesc,
+      d.clip,
+      p.clipFriction * fMult,
+      p.clipRestitution * rMult,
+    ),
+    'clip',
+  );
 
   const barDesc = RAPIER.ColliderDesc.roundCuboid(
     Math.max(0.0005, m.clipBarWidth * 0.5 - 0.0003),
@@ -210,7 +306,15 @@ export function attachPenColliders(
     Math.max(0.002, m.clipBarLen * 0.5 - 0.0003),
     0.0003,
   ).setTranslation(0, m.clipBarCenterY, m.clipBarCenterZ);
-  push(configureColliderByDensity(barDesc, d.clip, p.clipFriction, p.clipRestitution), 'clip');
+  push(
+    configureColliderByDensity(
+      barDesc,
+      d.clip,
+      p.clipFriction * fMult,
+      p.clipRestitution * rMult,
+    ),
+    'clip',
+  );
 
   const lipDesc = RAPIER.ColliderDesc.roundCuboid(
     Math.max(0.0005, m.clipBarWidth * 0.52 - 0.0003),
@@ -218,7 +322,15 @@ export function attachPenColliders(
     Math.max(0.0006, m.clipLipLen * 0.5 - 0.0002),
     0.0003,
   ).setTranslation(0, m.clipLipCenterY, m.clipLipCenterZ);
-  push(configureColliderByDensity(lipDesc, d.clip, Math.min(1.1, p.clipFriction * 1.15), p.clipRestitution * 0.85), 'clip');
+  push(
+    configureColliderByDensity(
+      lipDesc,
+      d.clip,
+      Math.min(1.3, p.clipFriction * 1.15 * fMult),
+      p.clipRestitution * 0.85 * rMult,
+    ),
+    'clip',
+  );
 
   return attached;
 }

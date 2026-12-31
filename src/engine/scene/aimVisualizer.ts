@@ -29,6 +29,10 @@ export class AimVisualizer {
   private tetherMat: THREE.LineBasicMaterial;
   private dots: THREE.Mesh[] = [];
   private dotMat: THREE.MeshBasicMaterial;
+  private attackerRing: THREE.Mesh;
+  private attackerRingMat: THREE.MeshBasicMaterial;
+  private elimRings: THREE.Mesh[] = [];
+  private elimRingMat: THREE.MeshBasicMaterial;
   private disposables: Array<{ dispose: () => void }> = [];
 
   constructor() {
@@ -110,6 +114,78 @@ export class AimVisualizer {
       this.dots.push(m);
       this.group.add(m);
     }
+
+    // Replay highlight halo: amber/gold ring for pen that caused elimination/impact
+    const hlGeo = new THREE.RingGeometry(0.088, 0.102, 56);
+    hlGeo.rotateX(-Math.PI * 0.5);
+    this.attackerRingMat = new THREE.MeshBasicMaterial({
+      color: '#f5be4f',
+      transparent: true,
+      opacity: 0.85,
+      depthWrite: false,
+    });
+    this.attackerRing = new THREE.Mesh(hlGeo, this.attackerRingMat);
+    this.attackerRing.position.y = 0.003;
+    this.attackerRing.visible = false;
+    this.group.add(this.attackerRing);
+    this.disposables.push(hlGeo, this.attackerRingMat);
+
+    // Replay highlight halo(s): pulsing crimson/coral ring(s) for eliminated pen(s)
+    this.elimRingMat = new THREE.MeshBasicMaterial({
+      color: '#ef5340',
+      transparent: true,
+      opacity: 0.9,
+      depthWrite: false,
+    });
+    this.disposables.push(this.elimRingMat);
+    for (let i = 0; i < 4; i++) {
+      const m = new THREE.Mesh(hlGeo, this.elimRingMat.clone());
+      this.disposables.push(m.material as THREE.Material);
+      m.position.y = 0.0035;
+      m.visible = false;
+      this.elimRings.push(m);
+      this.group.add(m);
+    }
+  }
+
+  updateReplayHighlights(
+    attacker: { x: number; y: number; z: number; yaw: number; length: number } | null,
+    eliminated: Array<{ x: number; y: number; z: number; yaw: number; length: number; hasFallen: boolean }>,
+    timeSec: number,
+  ): void {
+    if (attacker) {
+      this.attackerRing.visible = true;
+      this.attackerRing.position.set(attacker.x, Math.max(0.003, attacker.y + 0.003), attacker.z);
+      this.attackerRing.rotation.set(0, attacker.yaw, 0);
+      const scaleZ = (attacker.length * 0.66) / 0.095;
+      const pulse = 1 + Math.sin(timeSec * 6.0) * 0.045;
+      this.attackerRing.scale.set(0.32 * pulse, 1, scaleZ * pulse);
+      this.attackerRingMat.opacity = 0.68 + Math.sin(timeSec * 6.0) * 0.18;
+    } else {
+      this.attackerRing.visible = false;
+    }
+
+    for (let i = 0; i < this.elimRings.length; i++) {
+      const ring = this.elimRings[i]!;
+      const target = eliminated[i];
+      if (!target) {
+        ring.visible = false;
+        continue;
+      }
+      ring.visible = true;
+      ring.position.set(target.x, Math.max(-0.02, target.y + 0.0035), target.z);
+      ring.rotation.set(0, target.yaw, 0);
+      const scaleZ = (target.length * 0.68) / 0.095;
+      const pulse = 1 + Math.sin(timeSec * 9.0) * 0.075;
+      ring.scale.set(0.35 * pulse, 1, scaleZ * pulse);
+      const mat = ring.material as THREE.MeshBasicMaterial;
+      mat.opacity = target.hasFallen ? 0.42 : 0.78 + Math.sin(timeSec * 9.0) * 0.18;
+    }
+  }
+
+  clearReplayHighlights(): void {
+    this.attackerRing.visible = false;
+    for (const r of this.elimRings) r.visible = false;
   }
 
   updateTurnHighlight(

@@ -15,8 +15,19 @@ export interface Quat {
 
 export type PenPartKind = 'barrel' | 'grip' | 'cap' | 'clip' | 'tail' | 'button' | 'collar';
 
+export type ArenaId =
+  | 'classic-wood'
+  | 'glass-table'
+  | 'rough-bench'
+  | 'notebook-paper'
+  | 'tilted-desk';
+
+export type ArenaSoundSurface = 'wood' | 'glass' | 'rough-wood' | 'paper';
+
 export interface DeskSpec {
   id: 'standard' | 'party' | 'grand';
+  /** Active arena preset ID (defaults to 'classic-wood') */
+  arenaId?: ArenaId;
   /** Total playable top width along X (meters) */
   width: number;
   /** Total playable top depth along Z (meters) */
@@ -25,12 +36,30 @@ export interface DeskSpec {
   thickness: number;
   /** Crisp worn wood edge bevel so overhanging pens can teeter before tipping */
   edgeBevel: number;
-  /** Dynamic friction coefficient of worn varnished wood surface */
+  /** Dynamic friction coefficient of playing surface */
   friction: number;
-  /** Static breakaway multiplier relative to dynamic wood friction */
+  /** Static breakaway multiplier relative to dynamic surface friction */
   staticFrictionFactor: number;
-  /** Slight restitution of solid wood */
+  /** Restitution of playing surface */
   restitution: number;
+  /** Optional multiplier on pen collider friction for this surface (default 1.0) */
+  penFrictionMult?: number;
+  /** Optional multiplier on pen collider restitution for this surface (default 1.0) */
+  penRestitutionMult?: number;
+  /** Optional additional linear damping on this surface (default 0) */
+  linearDampingAdd?: number;
+  /** Optional additional angular damping on this surface (default 0) */
+  angularDampingAdd?: number;
+  /** Optional multiplier on dissipative rolling resistance (default 1.0) */
+  rollingResistanceMult?: number;
+  /** Optional visual & physical desk incline around Z axis in degrees (+ = left high, right low) */
+  tiltDeg?: number;
+  /** Optional local +X gravity acceleration component due to slope (m/s²) */
+  slopeAccelX?: number;
+  /** Optional local +Z gravity acceleration component due to slope (m/s²) */
+  slopeAccelZ?: number;
+  /** Surface acoustic material family */
+  soundSurface?: ArenaSoundSurface;
   /** Floor Y position relative to desk top (y=0) */
   floorY: number;
 }

@@ -8,13 +8,23 @@ import {
   MAX_RELEASE_SPEED_WORLD,
   MIN_POWER_THRESHOLD,
 } from '@/engine/physics/constants';
+import { blendFlickPower, PenPhysicsWorld } from '@/engine/physics/physicsWorld';
 import type {
   DeskSpec,
   PenBodyTransform,
   PhysicsCollisionEvent,
   ShotInput,
 } from '@/engine/physics/types';
-import { blendFlickPower, PenPhysicsWorld } from '@/engine/physics/physicsWorld';
+import { getReplayPhaseAt, ReplayRecorder, sampleReplayClipAt } from '@/engine/replay/replayBuffer';
+import {
+  REPLAY_DEFAULT_SPEED,
+  type ReplayCameraMode,
+  type ReplayClip,
+  type ReplayPenPose,
+  type ReplayPlaybackState,
+  type ReplayRecordedEvent,
+  type ReplaySpeed,
+} from '@/engine/replay/types';
 import { triggerHaptic } from '@/utils/browser';
 import { AimVisualizer } from './aimVisualizer';
 import { buildClassroomEnvironment, type ClassroomEnvironment } from './classroomScene';
@@ -28,14 +38,19 @@ export interface ViewportCallbacks {
   onSimulationSettled: (transforms: PenBodyTransform[], droppedOrder: number[]) => void;
   onFlickLaunch: (penId: PenId, power: number) => void;
   onExitWalkMode?: () => void;
+  onReplayStateChange?: (state: ReplayPlaybackState | null) => void;
+  onReplayEvent?: (event: ReplayRecordedEvent, speed: ReplaySpeed) => void;
+  onReplayFinished?: () => void;
 }
 
 const DRAG_SAMPLE_WINDOW_MS = 95;
+const REPLAY_END_HOLD_SEC = 0.65;
 
 /**
- * Coordinates the Three.js classroom renderer, responsive framing, Walk Round the Desk
- * clamped orbit controls, touch-safe pull-and-release raycasting, and fixed-timestep
- * Rapier3D physics accumulator.
+ * Coordinates the Three.js classroom renderer, multi-arena surface visuals (including
+ * tilted desk plane transform), circular-buffer shot recording, cinematic slow-motion
+ * visual-only replay playback, Walk Round the Desk orbit controls, touch-safe aiming,
+ * and fixed-timestep Rapier3D physics accumulator.
  */
 export class GameViewport {
   private container: HTMLElement;
@@ -63,6 +78,10 @@ export class GameViewport {
   private isSimulating = false;
   private walkMode = false;
   private isReturningCamera = false;
+  private renderPaused = false;
+
+  private baseFov = 42;
+  private fovPunch = 0;
 
   private defaultCamPos = new THREE.Vector3(0, 0.96, 0.72);
   private defaultTarget = new THREE.Vector3(0, 0, -0.04);
@@ -78,9 +97,26 @@ export class GameViewport {
   private raycaster = new THREE.Raycaster();
   private pointerNdc = new THREE.Vector2();
   private deskPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+  private tmpNormal = new THREE.Vector3();
+  private tmpWorldPt = new THREE.Vector3();
 
   private resizeObserver: ResizeObserver;
   private currentDesk: DeskSpec;
+
+  // Replay recording & visual-only playback state
+  private readonly recorder = new ReplayRecorder();
+  private replayClip: ReplayClip | null = null;
+  private replayTimeSec = 0;
+  private replaySpeed: ReplaySpeed = REPLAY_DEFAULT_SPEED;
+  private replayCameraMode: ReplayCameraMode = 'orbit';
+  private replayPaused = false;
+  private replayLastEventIdx = -1;
+  private replayHoldRemaining = 0;
+  private replayLastEmitMs = 0;
+  private replaySavedLiveTransforms: PenBodyTransform[] | null = null;
+  private replayCamTarget = new THREE.Vector3();
+  private replayCamPos = new THREE.Vector3();
+  private replayWorldFocus = new THREE.Vector3();
 
   constructor(
     container: HTMLElement,
@@ -101,7 +137,7 @@ export class GameViewport {
     const width = Math.max(1, rect.width || window.innerWidth);
     const height = Math.max(1, rect.height || window.innerHeight);
 
-    this.camera = new THREE.PerspectiveCamera(42, width / height, 0.05, 16);
+    this.camera = new THREE.PerspectiveCamera(this.baseFov, width / height, 0.05, 16);
 
     this.renderer = new THREE.WebGLRenderer({
       antialias: true,
@@ -133,11 +169,12 @@ export class GameViewport {
     this.classroom = buildClassroomEnvironment(initialDesk);
     this.scene.add(this.classroom.group);
 
+    // Mount aim cues and impact FX inside playSurfaceGroup so they tilt identically on Tilted Desk
     this.aimVis = new AimVisualizer();
-    this.scene.add(this.aimVis.group);
+    this.classroom.playSurfaceGroup.add(this.aimVis.group);
 
     this.fx = new FxManager();
-    this.scene.add(this.fx.group);
+    this.classroom.playSurfaceGroup.add(this.fx.group);
 
     this.computeDefaultCamera(width, height, initialDesk);
     this.camera.position.copy(this.defaultCamPos);
@@ -154,7 +191,7 @@ export class GameViewport {
 
   private computeDefaultCamera(width: number, height: number, desk: DeskSpec): void {
     const aspect = width / Math.max(1, height);
-    const vFov = THREE.MathUtils.degToRad(this.camera.fov);
+    const vFov = THREE.MathUtils.degToRad(this.baseFov);
     const hFov = 2 * Math.atan(Math.tan(vFov * 0.5) * aspect);
 
     // Reserve visual margin for top blackboard HUD (~16% height) & drop-off edges
@@ -166,8 +203,8 @@ export class GameViewport {
     const distForD = (fitD * 0.5) / Math.tan(vFov * 0.5);
     const dist = Math.max(distForW, distForD, 0.88);
 
-    // Classic high-3/4 classroom look slightly from student bench side
-    const polarAngle = isPortrait ? 0.42 : 0.62;
+    // Classic high-3/4 classroom look; slightly lower polar angle for tilted-desk depth perception
+    const polarAngle = isPortrait ? 0.42 : desk.tiltDeg ? 0.68 : 0.62;
     const targetZ = isPortrait ? -0.09 : -0.065;
     this.defaultTarget.set(0, 0, targetZ);
     this.defaultCamPos.set(
@@ -186,7 +223,7 @@ export class GameViewport {
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(width, height);
     this.computeDefaultCamera(width, height, this.currentDesk);
-    if (!this.walkMode) {
+    if (!this.walkMode && !this.replayClip) {
       this.camera.position.copy(this.defaultCamPos);
       this.controls.target.copy(this.defaultTarget);
       this.controls.update();
@@ -198,7 +235,7 @@ export class GameViewport {
     this.classroom.updateDesk(desk);
     const rect = this.container.getBoundingClientRect();
     this.computeDefaultCamera(Math.max(1, rect.width), Math.max(1, rect.height), desk);
-    if (!this.walkMode) {
+    if (!this.walkMode && !this.replayClip) {
       this.camera.position.copy(this.defaultCamPos);
       this.controls.target.copy(this.defaultTarget);
       this.controls.update();
@@ -219,18 +256,20 @@ export class GameViewport {
       for (const s of seats) {
         const pen = getPenById(s.penId);
         const built = buildPenMesh(pen, s.seatIndex);
-        this.scene.add(built.group);
+        this.classroom.playSurfaceGroup.add(built.group);
         this.penMeshes.set(s.seatIndex, built);
         this.penHitMeshes.push(built.hitMesh);
         this.penIds.set(s.seatIndex, s.penId);
       }
     }
-    this.applyTransformsToMeshes(this.physics.getTransforms());
+    if (!this.replayClip) {
+      this.applyTransformsToMeshes(this.physics.getTransforms());
+    }
   }
 
   private clearPenMeshes(): void {
     for (const built of this.penMeshes.values()) {
-      this.scene.remove(built.group);
+      this.classroom.playSurfaceGroup.remove(built.group);
       built.dispose();
     }
     this.penMeshes.clear();
@@ -239,15 +278,168 @@ export class GameViewport {
   }
 
   setTurnState(activeSeatIndex: number, canAimNow: boolean, isSimulating: boolean): void {
+    const enteringSim = isSimulating && !this.isSimulating;
     this.activeSeatIndex = activeSeatIndex;
     this.canAimNow = canAimNow;
     this.isSimulating = isSimulating;
-    if (!canAimNow || isSimulating) {
+    if (enteringSim) {
+      const step = this.physics.getStepCount();
+      this.recorder.beginShot(activeSeatIndex, step, step * FIXED_DT, this.physics.getTransforms());
+    }
+    if (!canAimNow || isSimulating || this.replayClip) {
       this.cancelActiveAim();
     }
   }
 
+  clearReplayHistory(): void {
+    this.skipReplay(false);
+    this.recorder.clear();
+  }
+
+  setRenderPaused(paused: boolean): void {
+    this.renderPaused = paused;
+    if (paused) {
+      this.cancelActiveAim();
+      this.callbacks.onSlideSpeed(0);
+    } else if (!this.replayClip) {
+      this.applyTransformsToMeshes(this.physics.getTransforms());
+    }
+  }
+
+  extractReplayForShot(opts: {
+    shotKey: string;
+    shooterSeatIndex: number;
+    newlyEliminated: number[];
+    isDoubleOut?: boolean;
+    isSelfOut?: boolean;
+  }): ReplayClip | null {
+    return this.recorder.extractClipForSettledShot({
+      ...opts,
+      desk: this.currentDesk,
+    });
+  }
+
+  startReplay(clip: ReplayClip, defaultSpeed: ReplaySpeed = REPLAY_DEFAULT_SPEED): void {
+    this.cancelActiveAim();
+    this.replaySavedLiveTransforms = this.physics.getTransforms();
+    this.replayClip = clip;
+    this.replayTimeSec = 0;
+    this.replaySpeed = defaultSpeed;
+    this.replayCameraMode = 'orbit';
+    this.replayPaused = false;
+    this.replayLastEventIdx = -1;
+    this.replayHoldRemaining = REPLAY_END_HOLD_SEC;
+    this.replayLastEmitMs = 0;
+    this.walkMode = false;
+    this.controls.enabled = false;
+    this.isReturningCamera = false;
+
+    this.applyReplayPoses(sampleReplayClipAt(clip, 0));
+    this.emitReplayState(true);
+  }
+
+  setReplayCameraMode(mode: ReplayCameraMode): void {
+    this.replayCameraMode = mode;
+    this.emitReplayState(true);
+  }
+
+  setReplayPaused(paused: boolean): void {
+    if (!this.replayClip) return;
+    this.replayPaused = paused;
+    this.emitReplayState(true);
+  }
+
+  toggleReplayPaused(): void {
+    if (!this.replayClip) return;
+    this.setReplayPaused(!this.replayPaused);
+  }
+
+  setReplaySpeed(speed: ReplaySpeed): void {
+    if (!this.replayClip) return;
+    this.replaySpeed = speed;
+    this.emitReplayState(true);
+  }
+
+  restartReplay(): void {
+    if (!this.replayClip) return;
+    this.replayTimeSec = 0;
+    this.replayLastEventIdx = -1;
+    this.replayHoldRemaining = REPLAY_END_HOLD_SEC;
+    this.replayPaused = false;
+    this.applyReplayPoses(sampleReplayClipAt(this.replayClip, 0));
+    this.emitReplayState(true);
+  }
+
+  seekReplay(progress01: number): void {
+    if (!this.replayClip) return;
+    const clamped = Math.max(0, Math.min(1, progress01));
+    this.replayTimeSec = clamped * this.replayClip.durationSec;
+    this.replayHoldRemaining = REPLAY_END_HOLD_SEC;
+    // Mark events prior to seek point as already passed so scrubbing doesn't blast all sounds at once
+    this.replayLastEventIdx = -1;
+    for (let i = 0; i < this.replayClip.events.length; i++) {
+      if (this.replayClip.events[i]!.timeSec <= this.replayTimeSec) {
+        this.replayLastEventIdx = i;
+      }
+    }
+    this.applyReplayPoses(sampleReplayClipAt(this.replayClip, this.replayTimeSec));
+    this.emitReplayState(true);
+  }
+
+  skipReplay(notify = true): void {
+    if (!this.replayClip) return;
+    this.replayClip = null;
+    this.replayPaused = false;
+    this.replayTimeSec = 0;
+    this.replayLastEventIdx = -1;
+    this.aimVis.clearReplayHighlights();
+    // Strictly restore untouched live physics state onto meshes
+    const restore = this.replaySavedLiveTransforms ?? this.physics.getTransforms();
+    this.replaySavedLiveTransforms = null;
+    this.applyTransformsToMeshes(restore);
+    this.isReturningCamera = true;
+    this.callbacks.onReplayStateChange?.(null);
+    if (notify) {
+      this.callbacks.onReplayFinished?.();
+    }
+  }
+
+  isReplaying(): boolean {
+    return this.replayClip !== null;
+  }
+
+  private emitReplayState(force = false): void {
+    const clip = this.replayClip;
+    if (!clip) {
+      this.callbacks.onReplayStateChange?.(null);
+      return;
+    }
+    const now = performance.now();
+    if (!force && now - this.replayLastEmitMs < 48) return;
+    this.replayLastEmitMs = now;
+    const holdingFinal = this.replayTimeSec >= clip.durationSec;
+    const phase = getReplayPhaseAt(clip, this.replayTimeSec, holdingFinal);
+    this.callbacks.onReplayStateChange?.({
+      active: true,
+      clipLabel: clip.label,
+      triggerKind: clip.triggerKind,
+      phase,
+      cameraMode: this.replayCameraMode,
+      paused: this.replayPaused,
+      speed: this.replaySpeed,
+      progress: Math.max(0, Math.min(1, this.replayTimeSec / Math.max(0.01, clip.durationSec))),
+      currentTimeSec: this.replayTimeSec,
+      durationSec: clip.durationSec,
+      keyMomentProgress: clip.keyMomentProgress,
+      knockoutProgress: clip.knockoutProgress,
+      isDedicated3D: false,
+      dofEnabled: false,
+      showKnockoutBeat: phase === 'final-shot' && clip.triggerKind !== 'impact',
+    });
+  }
+
   setWalkMode(enabled: boolean): void {
+    if (this.replayClip) return;
     this.walkMode = enabled;
     this.controls.enabled = enabled;
     this.isReturningCamera = false;
@@ -263,11 +455,13 @@ export class GameViewport {
   }
 
   snapMeshesToTransforms(transforms: PenBodyTransform[]): void {
+    if (this.replayClip) return;
     this.applyTransformsToMeshes(transforms);
   }
 
   triggerKnockoutEffect(): void {
     this.fx.triggerKnockoutShake();
+    this.fovPunch = Math.min(2.0, this.fovPunch + 1.35);
   }
 
   private applyTransformsToMeshes(transforms: PenBodyTransform[]): void {
@@ -277,6 +471,16 @@ export class GameViewport {
       built.group.position.set(t.position.x, t.position.y, t.position.z);
       built.group.quaternion.set(t.rotation.x, t.rotation.y, t.rotation.z, t.rotation.w);
       built.group.visible = t.position.y > -1.5;
+    }
+  }
+
+  private applyReplayPoses(poses: ReplayPenPose[]): void {
+    for (const p of poses) {
+      const built = this.penMeshes.get(p.seatIndex);
+      if (!built) continue;
+      built.group.position.set(p.px, p.py, p.pz);
+      built.group.quaternion.set(p.qx, p.qy, p.qz, p.qw);
+      built.group.visible = p.py > -1.5;
     }
   }
 
@@ -302,14 +506,30 @@ export class GameViewport {
     this.pointerNdc.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
   }
 
+  /**
+   * Intersect pointer ray against the active playable surface plane (handles Tilted Desk!)
+   * and return the hit point in desk-local space (y = 0).
+   */
   private intersectDesk(ev: PointerEvent, out: THREE.Vector3): boolean {
     this.updatePointerNdc(ev);
     this.raycaster.setFromCamera(this.pointerNdc, this.camera);
-    return this.raycaster.ray.intersectPlane(this.deskPlane, out) !== null;
+    this.classroom.playSurfaceGroup.updateMatrixWorld();
+    this.tmpNormal.set(0, 1, 0).applyQuaternion(this.classroom.playSurfaceGroup.quaternion);
+    this.deskPlane.setFromNormalAndCoplanarPoint(
+      this.tmpNormal,
+      this.classroom.playSurfaceGroup.position,
+    );
+    if (!this.raycaster.ray.intersectPlane(this.deskPlane, this.tmpWorldPt)) {
+      return false;
+    }
+    out.copy(this.tmpWorldPt);
+    this.classroom.playSurfaceGroup.worldToLocal(out);
+    out.y = 0;
+    return true;
   }
 
   private onPointerDown = (ev: PointerEvent): void => {
-    if (!this.canAimNow || this.isSimulating) return;
+    if (!this.canAimNow || this.isSimulating || this.replayClip) return;
     if (this.activePointerId !== null) return; // Ignore multi-touch second finger!
 
     this.updatePointerNdc(ev);
@@ -336,9 +556,10 @@ export class GameViewport {
     const pen = getPenById(penId);
     const contactOffset = THREE.MathUtils.clamp(localPt.z / pen.physics.length, -0.5, 0.5);
 
-    // Exact world hit point along barrel centerline
+    // Exact hit point along barrel centerline converted into desk-local playSurfaceGroup space
     const exactLocal = new THREE.Vector3(0, 0, contactOffset * pen.physics.length);
     const contactWorld = activeBuilt.group.localToWorld(exactLocal);
+    this.classroom.playSurfaceGroup.worldToLocal(contactWorld);
     contactWorld.y = 0;
 
     if (!this.intersectDesk(ev, this.aimStartWorld)) {
@@ -437,7 +658,7 @@ export class GameViewport {
 
     this.cancelActiveAim();
 
-    if (seatIndex === null || aim.isCancelled || !this.canAimNow || this.isSimulating) {
+    if (seatIndex === null || aim.isCancelled || !this.canAimNow || this.isSimulating || this.replayClip) {
       return;
     }
 
@@ -472,24 +693,117 @@ export class GameViewport {
     this.aimVis.updateAim(null);
   }
 
+  private stepReplayVisuals(dt: number, timeSec: number): void {
+    const clip = this.replayClip;
+    if (!clip) return;
+
+    this.aimVis.updateTurnHighlight(false, 0, 0, 0, 0.16, timeSec, false);
+
+    if (!this.replayPaused) {
+      if (this.replayTimeSec < clip.durationSec) {
+        this.replayTimeSec = Math.min(clip.durationSec, this.replayTimeSec + dt * this.replaySpeed);
+      } else {
+        this.replayHoldRemaining -= dt;
+        if (this.replayHoldRemaining <= 0) {
+          this.skipReplay(true);
+          return;
+        }
+      }
+    }
+
+    const poses = sampleReplayClipAt(clip, this.replayTimeSec);
+    this.applyReplayPoses(poses);
+
+    // Trigger recorded impact FX & slow-mo audio cues strictly once per playback pass
+    if (!this.replayPaused) {
+      for (let i = this.replayLastEventIdx + 1; i < clip.events.length; i++) {
+        const ev = clip.events[i]!;
+        if (ev.timeSec > this.replayTimeSec) break;
+        this.replayLastEventIdx = i;
+        if (ev.kind === 'pen-pen') {
+          this.fx.spawnImpact(ev.px, ev.py, ev.pz, ev.intensity);
+          if (ev.intensity > 0.55) {
+            this.fovPunch = Math.min(2.2, this.fovPunch + ev.intensity * 1.1);
+          }
+        }
+        this.callbacks.onReplayEvent?.(ev, this.replaySpeed);
+      }
+    }
+
+    // Highlight attacker pen (gold) and eliminated pen(s) (crimson)
+    let attackerPose: { x: number; y: number; z: number; yaw: number; length: number } | null = null;
+    const elimPoses: Array<{
+      x: number;
+      y: number;
+      z: number;
+      yaw: number;
+      length: number;
+      hasFallen: boolean;
+    }> = [];
+
+    for (const p of poses) {
+      const fwdX = 2 * (p.qx * p.qz + p.qw * p.qy);
+      const fwdZ = 1 - 2 * (p.qx * p.qx + p.qy * p.qy);
+      const yaw = Math.atan2(fwdX, fwdZ);
+      const len = getPenById(p.penId).physics.length;
+      if (clip.eliminatedSeatIndices.includes(p.seatIndex)) {
+        elimPoses.push({ x: p.px, y: p.py, z: p.pz, yaw, length: len, hasFallen: p.hasFallen });
+      } else if (clip.attackerSeatIndex !== null && p.seatIndex === clip.attackerSeatIndex) {
+        attackerPose = { x: p.px, y: p.py, z: p.pz, yaw, length: len };
+      }
+    }
+    this.aimVis.updateReplayHighlights(attackerPose, elimPoses, timeSec);
+
+    // Subtle cinematic zoom toward focus point without clipping desk edges
+    this.replayWorldFocus.set(clip.focusX * 0.65, Math.max(-0.08, clip.focusY * 0.4), clip.focusZ * 0.65);
+    this.classroom.playSurfaceGroup.localToWorld(this.replayWorldFocus);
+
+    const zoomFactor = clip.triggerKind === 'impact' ? 0.78 : 0.72;
+    this.replayCamTarget.copy(this.replayWorldFocus);
+    this.replayCamPos
+      .copy(this.defaultCamPos)
+      .sub(this.defaultTarget)
+      .multiplyScalar(zoomFactor)
+      .add(this.replayWorldFocus);
+    this.replayCamPos.y = Math.max(0.46, this.replayCamPos.y);
+
+    const camAlpha = 1 - Math.exp(-3.4 * dt);
+    this.camera.position.lerp(this.replayCamPos, camAlpha);
+    this.controls.target.lerp(this.replayCamTarget, camAlpha);
+
+    this.emitReplayState(false);
+  }
+
   private loop = (nowMs: number): void => {
     if (this.disposed) return;
     this.rafId = requestAnimationFrame(this.loop);
 
     const rawDt = Math.max(0, (nowMs - this.lastTimeMs) / 1000);
     this.lastTimeMs = nowMs;
+    if (this.renderPaused) return;
     const dt = Math.min(rawDt, MAX_ACCUM_DT);
     const timeSec = nowMs * 0.001;
 
-    // Step Rapier3D strictly at fixed 1/120 s when simulating
-    if (this.isSimulating) {
+    if (this.replayClip) {
+      // Visual-only playback: live Rapier3D physics world is frozen and untouched!
+      this.callbacks.onSlideSpeed(0);
+      this.stepReplayVisuals(dt, timeSec);
+    } else if (this.isSimulating) {
+      // Step Rapier3D strictly at fixed 1/120 s when simulating live shots
       this.accumulator += dt;
       while (this.accumulator >= FIXED_DT) {
         const events = this.physics.stepOnce();
+        const transforms = this.physics.getTransforms();
+        const step = this.physics.getStepCount();
+        this.recorder.recordStep(step, step * FIXED_DT, transforms, events);
+
         for (const ev of events) {
           this.callbacks.onCollisionEvent(ev);
           if (ev.kind === 'pen-pen') {
             this.fx.spawnImpact(ev.position.x, ev.position.y, ev.position.z, ev.intensity);
+            if (ev.intensity > 0.56) {
+              this.fovPunch = Math.min(1.6, this.fovPunch + (ev.intensity - 0.5) * 2.2);
+            }
           }
         }
         this.accumulator -= FIXED_DT;
@@ -499,14 +813,12 @@ export class GameViewport {
           this.isSimulating = false;
           this.accumulator = 0;
           this.callbacks.onSlideSpeed(0);
-          const snap = this.physics.getTransforms();
-          this.applyTransformsToMeshes(snap);
-          // Collect droppedOrder cleanly by checking fallen transforms
-          const fallenSeats = snap
+          this.applyTransformsToMeshes(transforms);
+          const fallenSeats = transforms
             .filter((t) => t.hasFallen)
             .sort((a, b) => (a.droppedAtStep ?? 999999) - (b.droppedAtStep ?? 999999))
             .map((t) => t.seatIndex);
-          this.callbacks.onSimulationSettled(snap, fallenSeats);
+          this.callbacks.onSimulationSettled(transforms, fallenSeats);
           break;
         }
       }
@@ -519,31 +831,33 @@ export class GameViewport {
       this.callbacks.onSlideSpeed(0);
     }
 
-    // Active turn chalk highlight
-    const activeMesh = this.penMeshes.get(this.activeSeatIndex);
-    const activePenId = this.penIds.get(this.activeSeatIndex);
-    if (activeMesh && activePenId && !this.isSimulating && activeMesh.group.visible) {
-      const pen = getPenById(activePenId);
-      const q = activeMesh.group.quaternion;
-      const fwdX = 2 * (q.x * q.z + q.w * q.y);
-      const fwdZ = 1 - 2 * (q.x * q.x + q.y * q.y);
-      const yaw = Math.atan2(fwdX, fwdZ);
-      this.aimVis.updateTurnHighlight(
-        true,
-        activeMesh.group.position.x,
-        activeMesh.group.position.z,
-        yaw,
-        pen.physics.length,
-        timeSec,
-        this.canAimNow,
-      );
-    } else {
-      this.aimVis.updateTurnHighlight(false, 0, 0, 0, 0.16, timeSec, false);
+    // Active turn chalk highlight (hidden during simulation & replay)
+    if (!this.replayClip) {
+      const activeMesh = this.penMeshes.get(this.activeSeatIndex);
+      const activePenId = this.penIds.get(this.activeSeatIndex);
+      if (activeMesh && activePenId && !this.isSimulating && activeMesh.group.visible) {
+        const pen = getPenById(activePenId);
+        const q = activeMesh.group.quaternion;
+        const fwdX = 2 * (q.x * q.z + q.w * q.y);
+        const fwdZ = 1 - 2 * (q.x * q.x + q.y * q.y);
+        const yaw = Math.atan2(fwdX, fwdZ);
+        this.aimVis.updateTurnHighlight(
+          true,
+          activeMesh.group.position.x,
+          activeMesh.group.position.z,
+          yaw,
+          pen.physics.length,
+          timeSec,
+          this.canAimNow,
+        );
+      } else {
+        this.aimVis.updateTurnHighlight(false, 0, 0, 0, 0.16, timeSec, false);
+      }
     }
 
-    // Smooth camera return from Walk Round the Desk
-    if (this.isReturningCamera && !this.walkMode) {
-      const alpha = 1 - Math.exp(-8 * dt);
+    // Smooth camera return from Walk Round the Desk or Replay
+    if (this.isReturningCamera && !this.walkMode && !this.replayClip) {
+      const alpha = 1 - Math.exp(-7.5 * dt);
       this.camera.position.lerp(this.defaultCamPos, alpha);
       this.controls.target.lerp(this.defaultTarget, alpha);
       if (
@@ -554,6 +868,20 @@ export class GameViewport {
         this.controls.target.copy(this.defaultTarget);
         this.isReturningCamera = false;
       }
+    }
+
+    // Subtle momentary FOV emphasis on powerful impacts (eases right back cleanly)
+    if (this.fovPunch > 0.01) {
+      this.fovPunch *= Math.exp(-9.5 * dt);
+      const desiredFov = this.baseFov - this.fovPunch;
+      if (Math.abs(this.camera.fov - desiredFov) > 0.01) {
+        this.camera.fov = desiredFov;
+        this.camera.updateProjectionMatrix();
+      }
+    } else if (this.fovPunch !== 0 || this.camera.fov !== this.baseFov) {
+      this.fovPunch = 0;
+      this.camera.fov = this.baseFov;
+      this.camera.updateProjectionMatrix();
     }
 
     this.controls.update();

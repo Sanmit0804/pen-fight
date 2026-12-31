@@ -4,6 +4,7 @@ import type { MatchStateSnapshot } from '@/modes/types';
 
 interface MatchOverlayProps {
   snapshot: MatchStateSnapshot;
+  hideDuringReplay?: boolean;
   onPlayAgain: () => void;
   onSaveAndExit?: () => void;
   onBackToMenu: () => void;
@@ -19,12 +20,15 @@ interface MatchOverlayProps {
  */
 export function MatchOverlay({
   snapshot,
+  hideDuringReplay = false,
   onPlayAgain,
   onSaveAndExit,
   onBackToMenu,
   onClickSound,
 }: MatchOverlayProps) {
   const [showStandings, setShowStandings] = useState(false);
+
+  if (hideDuringReplay) return null;
 
   if (snapshot.phase === 'countdown' && snapshot.countdownValue) {
     return (

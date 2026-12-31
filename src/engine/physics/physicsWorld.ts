@@ -153,11 +153,23 @@ export function computeStaticBreakawayImpulse(pen: PenDefinition, desk: DeskSpec
   return muStatic * bodyMass * 9.81 * 0.018;
 }
 
+function computeGravityForDesk(desk: DeskSpec): { x: number; y: number; z: number } {
+  const sx = desk.slopeAccelX ?? 0;
+  const sz = desk.slopeAccelZ ?? 0;
+  if (sx === 0 && sz === 0) {
+    return { x: 0, y: -9.81, z: 0 };
+  }
+  const horizSq = sx * sx + sz * sz;
+  const gy = -Math.sqrt(Math.max(1, 9.81 * 9.81 - horizSq));
+  return { x: sx, y: gy, z: sz };
+}
+
 /**
  * Headless fixed-timestep Rapier3D simulation engine with:
  * - Compound multi-part pen rigid bodies (barrel, grip, collar, cap, rear button, metal tip, 3-piece pocket clip)
- * - Per-part friction & restitution
+ * - Per-part friction & restitution modulated by arena surface physics
  * - Static breakaway friction & dissipative rolling/clip-desk resistance
+ * - Optional slope gravity for tilted desk arenas
  * - Accurate contact points & collision part attribution
  * - Real desk-edge support & overhang wobble before falling
  */
@@ -177,7 +189,7 @@ export class PenPhysicsWorld {
 
   constructor(desk: DeskSpec = STANDARD_DESK) {
     this.desk = desk;
-    this.world = new RAPIER.World({ x: 0, y: -9.81, z: 0 });
+    this.world = new RAPIER.World(computeGravityForDesk(desk));
     this.world.timestep = FIXED_DT;
     this.eventQueue = new RAPIER.EventQueue(true);
     this.buildStaticEnvironment(desk);
@@ -224,7 +236,7 @@ export class PenPhysicsWorld {
     this.world.free();
 
     this.desk = desk;
-    this.world = new RAPIER.World({ x: 0, y: -9.81, z: 0 });
+    this.world = new RAPIER.World(computeGravityForDesk(desk));
     this.world.timestep = FIXED_DT;
     this.eventQueue = new RAPIER.EventQueue(true);
     this.pens.clear();
@@ -256,13 +268,16 @@ export class PenPhysicsWorld {
     const bodyDesc = RAPIER.RigidBodyDesc.dynamic()
       .setTranslation(spawn.x, restY, spawn.z)
       .setRotation(yawRollToQuat(spawn.yaw, roll))
-      .setLinearDamping(pen.physics.linearDamping)
-      .setAngularDamping(pen.physics.angularDamping)
+      .setLinearDamping(pen.physics.linearDamping + (this.desk.linearDampingAdd ?? 0))
+      .setAngularDamping(pen.physics.angularDamping + (this.desk.angularDampingAdd ?? 0))
       .setCcdEnabled(true)
       .setCanSleep(false);
 
     const body = this.world.createRigidBody(bodyDesc);
-    const attached = attachPenColliders(this.world, body, pen);
+    const attached = attachPenColliders(this.world, body, pen, {
+      frictionMult: this.desk.penFrictionMult,
+      restitutionMult: this.desk.penRestitutionMult,
+    });
     const colliderHandles = attached.map((entry) => {
       this.colliderToSeat.set(entry.collider.handle, spawn.seatIndex);
       this.colliderToPart.set(entry.collider.handle, entry.part);
@@ -390,7 +405,7 @@ export class PenPhysicsWorld {
       // 1. Dissipative rolling resistance around the pen's longitudinal axis
       const rollSpin = av.x * axisWorld.x + av.y * axisWorld.y + av.z * axisWorld.z;
       if (Math.abs(rollSpin) > 0.005) {
-        const rr = managed.pen.physics.rollingResistance;
+        const rr = managed.pen.physics.rollingResistance * (this.desk.rollingResistanceMult ?? 1.0);
         // Protruding clip hitting the wood creates extra resistance against smooth rolling
         const clipBrake = clipDownness > 0.25 ? 1.0 + clipDownness * 2.4 : 1.0;
         const decay = Math.exp(-rr * 90 * clipBrake * FIXED_DT);
@@ -406,10 +421,12 @@ export class PenPhysicsWorld {
         );
       }
 
-      // 2. Extra resistive drag when the protruding metal clip scrapes against the desk
+      // 2. Extra resistive drag when the protruding metal clip scrapes against the surface
+      const fMult = this.desk.penFrictionMult ?? 1.0;
       if (clipDownness > 0.25 && hSpeed > 0.003) {
         const clipExtraDecel =
           (managed.pen.physics.clipFriction - managed.pen.physics.barrelFriction) *
+          fMult *
           clipDownness *
           0.35 *
           9.81;
@@ -420,7 +437,8 @@ export class PenPhysicsWorld {
 
       // 3. Gentle smooth dry-friction stop at ultra-low creep speeds (prevents endless jitter/sliding)
       if (hSpeed > 0 && hSpeed < 0.012 && aSpeed < 0.14) {
-        const mu = managed.pen.physics.friction * this.desk.friction * 18;
+        const effectiveDeskMu = Math.max(0.06, this.desk.friction);
+        const mu = managed.pen.physics.friction * fMult * effectiveDeskMu * 18;
         const f = Math.max(0, 1 - mu * FIXED_DT);
         managed.body.setLinvel({ x: lv.x * f, y: lv.y, z: lv.z * f }, true);
         managed.body.setAngvel({ x: av.x * f, y: av.y * f, z: av.z * f }, true);

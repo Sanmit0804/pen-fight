@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { DEFAULT_ARENA_ID, getArenaById } from '@/data/arenas';
 import { getPenById, getPenDisplayName, type PenId } from '@/data/pens';
 import {
   DEFAULT_HOUSE_RULES,
@@ -11,11 +12,13 @@ import {
   type EdgeRule,
   type HouseRules,
 } from '@/data/rules';
+import type { ArenaId } from '@/engine/physics/types';
 import type { MatchStateSnapshot } from '@/modes/types';
 import { copyToClipboard } from '@/utils/browser';
 import { buildInviteMessage, buildWatchMessage, formatRoomCode } from '@/utils/roomCode';
 import { validateDisplayName } from '@/utils/sanitize';
 import { loadDisplayName, saveDisplayName } from '@/utils/storage';
+import { ArenaSelector } from './ArenaSelector';
 import { CompassBox } from './CompassBox';
 import { PenPreviewSvg } from './PenPreviewSvg';
 
@@ -24,7 +27,13 @@ interface FriendSetupProps {
   joinCode?: string;
   isSpectator?: boolean;
   error?: string | null;
-  onCreate: (opts: { name: string; maxPlayers: number; penId: PenId; rules: HouseRules }) => void;
+  onCreate: (opts: {
+    name: string;
+    maxPlayers: number;
+    penId: PenId;
+    rules: HouseRules;
+    arenaId: ArenaId;
+  }) => void;
   onJoin: (opts: { name: string; code: string; penId: PenId; role: 'player' | 'spectator' }) => void;
   onBack: () => void;
   onSwitchToCreate?: () => void;
@@ -45,6 +54,7 @@ export function FriendSetupCard({
   const [name, setName] = useState(() => loadDisplayName() || '');
   const [maxPlayers, setMaxPlayers] = useState<number>(2);
   const [penId, setPenId] = useState<PenId>('045');
+  const [arenaId, setArenaId] = useState<ArenaId>(DEFAULT_ARENA_ID);
   const [rules, setRules] = useState<HouseRules>({ ...DEFAULT_HOUSE_RULES });
   const [showRules, setShowRules] = useState(false);
   const [pickingPen, setPickingPen] = useState(false);
@@ -63,7 +73,7 @@ export function FriendSetupCard({
     setLocalError(null);
     onClickSound();
     if (mode === 'create') {
-      onCreate({ name: check.sanitized, maxPlayers, penId, rules });
+      onCreate({ name: check.sanitized, maxPlayers, penId, rules, arenaId });
     } else {
       onJoin({
         name: check.sanitized,
@@ -76,7 +86,7 @@ export function FriendSetupCard({
 
   return (
     <div className="modal-backdrop">
-      <div className="ruled-paper paper-card">
+      <div className={`ruled-paper paper-card ${mode === 'create' ? 'paper-card-wide paper-card-fixture' : ''}`}>
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
           <div>
             <h2 className="paper-title" style={{ fontSize: '2.1rem' }}>
@@ -181,6 +191,14 @@ export function FriendSetupCard({
                 <span>{getPenDisplayName(pen)} ▾</span>
               </button>
             </div>
+          )}
+
+          {mode === 'create' && (
+            <ArenaSelector
+              selectedArenaId={arenaId}
+              onSelect={(id) => setArenaId(id)}
+              onClickSound={onClickSound}
+            />
           )}
 
           {mode === 'create' && (
@@ -351,7 +369,8 @@ export function FriendLobby({
               Friend Desk
             </h2>
             <p className="paper-subtitle">
-              {maxPlayers}-player room · First to {snapshot.targetWins} wins
+              {maxPlayers}-player room · {getArenaById(snapshot.desk.arenaId).shortName} · First to{' '}
+              {snapshot.targetWins} wins
             </p>
           </div>
           <button

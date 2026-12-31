@@ -1,5 +1,7 @@
+import { isArenaId } from '@/data/arenas';
 import type { PenId } from '@/data/pens';
 import { DEFAULT_HOUSE_RULES, type HouseRules } from '@/data/rules';
+import type { ArenaId } from '@/engine/physics/types';
 import { sanitizeDisplayName } from './sanitize';
 
 export interface AudioPrefs {
@@ -31,6 +33,7 @@ export interface SavedLocalParty {
   seats: SavedPartySeat[];
   matchesPlayed: number;
   rules: HouseRules;
+  arenaId?: ArenaId;
   updatedAt: number;
 }
 
@@ -155,6 +158,7 @@ export function loadSavedLocalParty(): SavedLocalParty | null {
       })),
       matchesPlayed: typeof parsed.matchesPlayed === 'number' ? Math.floor(parsed.matchesPlayed) : 0,
       rules: parsed.rules ?? { ...DEFAULT_HOUSE_RULES },
+      arenaId: isArenaId(parsed.arenaId) ? parsed.arenaId : 'classic-wood',
       updatedAt: typeof parsed.updatedAt === 'number' ? parsed.updatedAt : Date.now(),
     };
   } catch {

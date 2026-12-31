@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { getArenaById } from '@/data/arenas';
 import { pickThought } from '@/data/thoughts';
 import type { MatchStateSnapshot } from '@/modes/types';
 import { isFullscreenSupported, toggleFullscreen } from '@/utils/browser';
@@ -7,6 +8,7 @@ interface BlackboardHUDProps {
   snapshot: MatchStateSnapshot;
   isLocalTurn: boolean;
   walkMode: boolean;
+  replayActive?: boolean;
   onToggleWalkMode: () => void;
   onResetView: () => void;
   onOpenSound: () => void;
@@ -26,6 +28,7 @@ export function BlackboardHUD({
   snapshot,
   isLocalTurn,
   walkMode,
+  replayActive = false,
   onToggleWalkMode,
   onResetView,
   onOpenSound,
@@ -56,9 +59,10 @@ export function BlackboardHUD({
   const isTwoPlayer = snapshot.seats.length === 2;
   const isParty = snapshot.seats.length >= 4;
   const turnSeconds = snapshot.turnSecondsLeft;
+  const arenaName = getArenaById(snapshot.desk.arenaId).shortName;
 
   return (
-    <div className="blackboard-wrap">
+    <div className={`blackboard-wrap ${replayActive ? 'replay-dim' : ''}`}>
       <div className="blackboard">
         <div className="board-top-row">
           <button
@@ -111,13 +115,16 @@ export function BlackboardHUD({
           <div
             style={{
               fontFamily: 'var(--hand)',
-              fontSize: '0.88rem',
-              color: 'rgba(243,237,224,0.72)',
+              fontSize: '0.84rem',
+              color: 'rgba(243,237,224,0.74)',
               whiteSpace: 'nowrap',
               flexShrink: 0,
+              textAlign: 'right',
+              lineHeight: 1.05,
             }}
           >
-            First to {snapshot.targetWins}
+            <div>First to {snapshot.targetWins}</div>
+            <div style={{ fontSize: '0.72rem', opacity: 0.78 }}>{arenaName}</div>
           </div>
         </div>
 

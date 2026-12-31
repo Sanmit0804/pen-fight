@@ -4,6 +4,16 @@ import type { HouseRules } from '@/data/rules';
 import { ClassroomSoundEngine } from '@/engine/audio/soundEngine';
 import { computeRoundSpawnSlots, STANDARD_DESK } from '@/engine/physics/constants';
 import { ensureRapierReady, PenPhysicsWorld } from '@/engine/physics/physicsWorld';
+import type { ArenaId } from '@/engine/physics/types';
+import { Replay3DStage } from '@/engine/replay/replay3DStage';
+import {
+  REPLAY_DEFAULT_SPEED,
+  type ReplayCameraMode,
+  type ReplayClip,
+  type ReplayPlaybackState,
+  type ReplayRecordedEvent,
+  type ReplaySpeed,
+} from '@/engine/replay/types';
 import { GameViewport } from '@/engine/scene/gameViewport';
 import { FriendRoomController } from '@/modes/friend/friendController';
 import { LocalMatchController, type LocalSetupSeat } from '@/modes/local/localController';
@@ -15,6 +25,7 @@ import { FriendLobby, FriendSetupCard } from '@/ui/FriendLobby';
 import { HowToPlayCard } from '@/ui/HowToPlayCard';
 import { InAppBanner } from '@/ui/InAppBanner';
 import { MatchOverlay } from '@/ui/MatchOverlay';
+import { ReplayOverlay } from '@/ui/ReplayOverlay';
 import { SoundMixer } from '@/ui/SoundMixer';
 import { parseEntryQuery } from '@/utils/roomCode';
 import { getOrCreatePlayerId, type AudioPrefs } from '@/utils/storage';
@@ -27,10 +38,25 @@ type Screen =
   | 'friend-lobby'
   | 'playing';
 
+function soundRateForReplaySpeed(speed: ReplaySpeed): number {
+  switch (speed) {
+    case 1:
+      return 1.0;
+    case 0.5:
+      return 0.72;
+    case 0.25:
+      return 0.54;
+    case 0.1:
+      return 0.42;
+  }
+}
+
 export function App() {
   const viewportElRef = useRef<HTMLDivElement | null>(null);
+  const replayStageElRef = useRef<HTMLDivElement | null>(null);
   const physicsRef = useRef<PenPhysicsWorld | null>(null);
   const viewportRef = useRef<GameViewport | null>(null);
+  const replayStageRef = useRef<Replay3DStage | null>(null);
   const soundRef = useRef<ClassroomSoundEngine | null>(null);
   const localCtrlRef = useRef<LocalMatchController | null>(null);
   const friendCtrlRef = useRef<FriendRoomController | null>(null);
@@ -41,6 +67,8 @@ export function App() {
   const [joinCode, setJoinCode] = useState('');
   const [joinAsSpectator, setJoinAsSpectator] = useState(false);
   const [snapshot, setSnapshot] = useState<MatchStateSnapshot | null>(null);
+  const [activeReplayClip, setActiveReplayClip] = useState<ReplayClip | null>(null);
+  const [replayState, setReplayState] = useState<ReplayPlaybackState | null>(null);
   const [walkMode, setWalkMode] = useState(false);
   const [showSound, setShowSound] = useState(false);
   const [showHowTo, setShowHowTo] = useState(false);
@@ -59,6 +87,37 @@ export function App() {
   const clickSound = useCallback(() => {
     soundRef.current?.unlock();
     soundRef.current?.playUiClick();
+  }, []);
+
+  const handleReplayAudioEvent = useCallback((ev: ReplayRecordedEvent, speed: ReplaySpeed) => {
+    const rate = soundRateForReplaySpeed(speed);
+    if (ev.kind === 'pen-pen' && ev.penIdB) {
+      soundRef.current?.playPenClack(ev.penIdA, ev.penIdB, ev.intensity, ev.partA, ev.partB, rate);
+      if (ev.intensity >= 0.44 && speed < 1) {
+        soundRef.current?.playSlowMoImpact(ev.intensity, rate);
+      }
+    } else if (ev.kind === 'pen-floor') {
+      soundRef.current?.playFloorDrop(ev.intensity, rate);
+      if (speed < 1) {
+        soundRef.current?.playSlowMoImpact(0.88, rate);
+      }
+    } else if (ev.kind === 'pen-desk') {
+      soundRef.current?.playDeskTap(ev.intensity, rate);
+    } else if (ev.kind === 'fall' && speed < 1) {
+      soundRef.current?.playSlowMoImpact(0.95, rate);
+    }
+  }, []);
+
+  const closeActiveReplay = useCallback((resumeLocalAdvance = true) => {
+    replayStageRef.current?.dispose();
+    replayStageRef.current = null;
+    viewportRef.current?.setRenderPaused(false);
+    viewportRef.current?.skipReplay(false);
+    setActiveReplayClip(null);
+    setReplayState(null);
+    if (resumeLocalAdvance) {
+      localCtrlRef.current?.resumeRoundAdvance();
+    }
   }, []);
 
   const showReaction = useCallback((emoji: string, fromName: string) => {
@@ -94,6 +153,82 @@ export function App() {
     return () => window.removeEventListener('pointerdown', onFirstGesture);
   }, [unlockAudio]);
 
+  // Mount dedicated 3D Cinematic Replay Stage when activeReplayClip is set
+  // Automatically falls back to GameViewport's built-in replay if a secondary WebGL context fails
+  useEffect(() => {
+    if (!activeReplayClip) return;
+    const container = replayStageElRef.current;
+    if (!container) return;
+
+    let stage: Replay3DStage | null = null;
+    try {
+      viewportRef.current?.setRenderPaused(true);
+      stage = new Replay3DStage(container, activeReplayClip, REPLAY_DEFAULT_SPEED, {
+        onStateChange: (state) => {
+          setReplayState(state);
+        },
+        onReplayEvent: (ev, speed) => {
+          handleReplayAudioEvent(ev, speed);
+        },
+        onComplete: () => {
+          closeActiveReplay(true);
+        },
+        onContextLost: () => {
+          // Seamless fallback to primary gameplay renderer's lightweight replay
+          replayStageRef.current?.dispose();
+          replayStageRef.current = null;
+          viewportRef.current?.setRenderPaused(false);
+          viewportRef.current?.startReplay(activeReplayClip, REPLAY_DEFAULT_SPEED);
+        },
+      });
+      replayStageRef.current = stage;
+    } catch {
+      viewportRef.current?.setRenderPaused(false);
+      viewportRef.current?.startReplay(activeReplayClip, REPLAY_DEFAULT_SPEED);
+    }
+
+    return () => {
+      stage?.dispose();
+      if (replayStageRef.current === stage) {
+        replayStageRef.current = null;
+      }
+      viewportRef.current?.setRenderPaused(false);
+    };
+  }, [activeReplayClip, closeActiveReplay, handleReplayAudioEvent]);
+
+  // Keyboard shortcuts during cinematic replay
+  useEffect(() => {
+    if (!replayState?.active) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.code === 'Space') {
+        e.preventDefault();
+        if (replayStageRef.current) replayStageRef.current.togglePaused();
+        else viewportRef.current?.toggleReplayPaused();
+      } else if (e.code === 'Escape') {
+        e.preventDefault();
+        closeActiveReplay(true);
+      } else if (e.key === '1') {
+        if (replayStageRef.current) replayStageRef.current.setSpeed(1);
+        else viewportRef.current?.setReplaySpeed(1);
+      } else if (e.key === '2') {
+        if (replayStageRef.current) replayStageRef.current.setSpeed(0.5);
+        else viewportRef.current?.setReplaySpeed(0.5);
+      } else if (e.key === '3') {
+        if (replayStageRef.current) replayStageRef.current.setSpeed(0.25);
+        else viewportRef.current?.setReplaySpeed(0.25);
+      } else if (e.key === '4') {
+        if (replayStageRef.current) replayStageRef.current.setSpeed(0.1);
+        else viewportRef.current?.setReplaySpeed(0.1);
+      } else if (e.key === 'r' || e.key === 'R') {
+        replayStageRef.current?.resetCamera();
+      } else if (e.key === 'c' || e.key === 'C') {
+        replayStageRef.current?.cycleCameraMode();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [closeActiveReplay, replayState?.active]);
+
   // Boot headless Rapier3D WASM + Three.js Classroom Viewport immediately on mount
   useEffect(() => {
     let cancelled = false;
@@ -103,7 +238,6 @@ export function App() {
     void ensureRapierReady().then(() => {
       if (cancelled) return;
       const physics = new PenPhysicsWorld(STANDARD_DESK);
-      // Showcase two iconic pens resting naturally on the desk behind the Entry Sheet
       const slots = computeRoundSpawnSlots(2, STANDARD_DESK, 0);
       physics.resetWorld(STANDARD_DESK, [
         { seatIndex: 0, penId: '045', x: slots[0]!.x, z: slots[0]!.z, yaw: slots[0]!.yaw },
@@ -136,10 +270,81 @@ export function App() {
           }
         },
         onSimulationSettled: (transforms, droppedOrder) => {
-          if (localCtrlRef.current) {
-            localCtrlRef.current.onSimulationSettled(transforms, droppedOrder);
-          } else if (friendCtrlRef.current) {
-            friendCtrlRef.current.onSimulationSettled(transforms, droppedOrder);
+          const vp = viewportRef.current;
+          const localCtrl = localCtrlRef.current;
+          const friendCtrl = friendCtrlRef.current;
+
+          if (localCtrl) {
+            const preSnap = localCtrl.getSnapshot();
+            const shooterSeat = localCtrl.getLastShotShooterSeat();
+            const shotKey = `local:${preSnap.matchesPlayed}:${preSnap.roundNumber}:${preSnap.turnNumber}`;
+            localCtrl.onSimulationSettled(transforms, droppedOrder);
+            const postSnap = localCtrl.getSnapshot();
+            const outcome = postSnap.lastOutcome;
+
+            // Show the 3D cinematic replay ONLY on the final match-winning score
+            if (
+              vp &&
+              postSnap.phase === 'match-over' &&
+              postSnap.matchWinnerSeatIndex !== null &&
+              outcome &&
+              outcome.newlyEliminated.length > 0
+            ) {
+              const clip = vp.extractReplayForShot({
+                shotKey,
+                shooterSeatIndex: shooterSeat,
+                newlyEliminated: outcome.newlyEliminated,
+                isDoubleOut: outcome.kind === 'double-out-replay',
+                isSelfOut: outcome.kind === 'self-out',
+              });
+              if (clip) {
+                setActiveReplayClip(clip);
+              }
+            }
+          } else if (friendCtrl) {
+            const preSnap = friendCtrl.getSnapshot();
+            const shooterSeat = preSnap.activeSeatIndex;
+            const shotKey = `friend:${preSnap.matchesPlayed}:${preSnap.roundNumber}:${preSnap.turnNumber}`;
+            friendCtrl.onSimulationSettled(transforms, droppedOrder);
+            const postSnap = friendCtrl.getSnapshot();
+            const outcome = postSnap.lastOutcome;
+
+            // Show the 3D cinematic replay ONLY on the final match-winning score
+            if (
+              vp &&
+              postSnap.phase === 'match-over' &&
+              postSnap.matchWinnerSeatIndex !== null &&
+              outcome &&
+              outcome.newlyEliminated.length > 0
+            ) {
+              const clip = vp.extractReplayForShot({
+                shotKey,
+                shooterSeatIndex: shooterSeat,
+                newlyEliminated: outcome.newlyEliminated,
+                isDoubleOut: outcome.kind === 'double-out-replay',
+                isSelfOut: outcome.kind === 'self-out',
+              });
+              if (clip) {
+                setActiveReplayClip(clip);
+              }
+            }
+          }
+        },
+        onReplayStateChange: (state) => {
+          if (!replayStageRef.current) {
+            setReplayState(state);
+          }
+        },
+        onReplayEvent: (ev, speed) => {
+          if (!replayStageRef.current) {
+            handleReplayAudioEvent(ev, speed);
+          }
+        },
+        onReplayFinished: () => {
+          if (!replayStageRef.current) {
+            setActiveReplayClip(null);
+            setReplayState(null);
+            localCtrlRef.current?.resumeRoundAdvance();
           }
         },
         onExitWalkMode: () => {
@@ -156,6 +361,8 @@ export function App() {
 
     return () => {
       cancelled = true;
+      replayStageRef.current?.dispose();
+      replayStageRef.current = null;
       localCtrlRef.current?.dispose();
       friendCtrlRef.current?.dispose();
       viewportRef.current?.dispose();
@@ -165,41 +372,52 @@ export function App() {
       localCtrlRef.current = null;
       friendCtrlRef.current = null;
     };
-  }, []);
+  }, [handleReplayAudioEvent]);
 
-  // Keep 3D Viewport synchronized with active match snapshot
+  // Keep 3D Viewport & surface audio synchronized with active match snapshot
   useEffect(() => {
     const vp = viewportRef.current;
     if (!vp || !snapshot) return;
 
+    soundRef.current?.setSurface(snapshot.desk.soundSurface ?? 'wood');
+
     if (snapshot.phase === 'lobby') {
+      closeActiveReplay(false);
+      vp.clearReplayHistory();
       vp.setTurnState(0, false, false);
       return;
     }
 
+    const replayRunning = Boolean(activeReplayClip || vp.isReplaying());
     vp.syncDeskAndPens(
       snapshot.desk,
       snapshot.seats.map((s) => ({ seatIndex: s.seatIndex, penId: s.penId })),
     );
-    if (snapshot.transforms.length > 0 && snapshot.phase !== 'simulating') {
+    if (snapshot.transforms.length > 0 && snapshot.phase !== 'simulating' && !replayRunning) {
       vp.snapMeshesToTransforms(snapshot.transforms);
     }
 
     const isLocalTurn = computeIsLocalTurn(snapshot, myPlayerIdRef.current);
     const canAim =
-      snapshot.phase === 'aiming' && isLocalTurn && !snapshot.pausedForDisconnect && !snapshot.isSpectator;
+      snapshot.phase === 'aiming' &&
+      isLocalTurn &&
+      !snapshot.pausedForDisconnect &&
+      !snapshot.isSpectator &&
+      !replayRunning;
     vp.setTurnState(snapshot.activeSeatIndex, canAim, snapshot.phase === 'simulating');
-  }, [snapshot]);
+  }, [activeReplayClip, closeActiveReplay, snapshot]);
 
   const teardownControllers = useCallback(() => {
+    closeActiveReplay(false);
     localCtrlRef.current?.dispose();
     friendCtrlRef.current?.dispose();
     localCtrlRef.current = null;
     friendCtrlRef.current = null;
     setWalkMode(false);
+    viewportRef.current?.clearReplayHistory();
     viewportRef.current?.setWalkMode(false);
     setRoomError(null);
-  }, []);
+  }, [closeActiveReplay]);
 
   const handleLeaveToMenu = useCallback(() => {
     teardownControllers();
@@ -207,6 +425,7 @@ export function App() {
     setJoinCode('');
     setJoinAsSpectator(false);
     setScreen('entry');
+    soundRef.current?.setSurface('wood');
     if (window.location.search) {
       window.history.replaceState({}, '', window.location.pathname);
     }
@@ -227,14 +446,14 @@ export function App() {
   }, [teardownControllers]);
 
   const handleStartLocal = useCallback(
-    (seats: LocalSetupSeat[], rules: HouseRules, matchesPlayed = 0) => {
+    (seats: LocalSetupSeat[], rules: HouseRules, arenaId: ArenaId, matchesPlayed = 0) => {
       const physics = physicsRef.current;
       if (!physics) return;
       teardownControllers();
 
       const ctrl = new LocalMatchController(
         physics,
-        { seats, rules, matchesPlayed },
+        { seats, rules, arenaId, matchesPlayed },
         {
           onRoundWinner: (_wName, isMatchWin, isDoubleOut) => {
             if (isDoubleOut) {
@@ -250,6 +469,7 @@ export function App() {
         },
       );
       localCtrlRef.current = ctrl;
+      soundRef.current?.setSurface(ctrl.getSnapshot().desk.soundSurface ?? 'wood');
       soundRef.current?.playSchoolBell();
       ctrl.subscribe((snap) => setSnapshot(snap));
       setScreen('playing');
@@ -277,6 +497,7 @@ export function App() {
         soundRef.current?.playSchoolBell();
       },
       onRemoteShotAccepted: (shot) => {
+        closeActiveReplay(false);
         const seat = friendCtrlRef.current?.getSnapshot().seats.find((s) => s.seatIndex === shot.seatIndex);
         if (seat) soundRef.current?.playFlickLaunch(seat.penId, shot.power);
         viewportRef.current?.setTurnState(shot.seatIndex, false, true);
@@ -299,10 +520,16 @@ export function App() {
       }
     });
     return ctrl;
-  }, [showReaction, teardownControllers]);
+  }, [closeActiveReplay, showReaction, teardownControllers]);
 
   const handleCreateFriendRoom = useCallback(
-    async (opts: { name: string; maxPlayers: number; penId: PenId; rules: HouseRules }) => {
+    async (opts: {
+      name: string;
+      maxPlayers: number;
+      penId: PenId;
+      rules: HouseRules;
+      arenaId: ArenaId;
+    }) => {
       const ctrl = attachFriendController();
       if (!ctrl) return;
       setRoomError(null);
@@ -342,13 +569,19 @@ export function App() {
   }, []);
 
   const isLocalTurn = snapshot ? computeIsLocalTurn(snapshot, myPlayerIdRef.current) : false;
+  const replayActive = Boolean(activeReplayClip || replayState?.active);
 
   return (
     <div className="app-shell">
       <InAppBanner />
 
-      {/* Live 3D classroom wooden desk canvas */}
+      {/* Live 3D classroom arena canvas */}
       <div ref={viewportElRef} className="viewport-layer" />
+
+      {/* Dedicated Full-3D 360° Cinematic Replay Stage (mounted strictly during replay, disposed immediately on exit) */}
+      {activeReplayClip && (
+        <div ref={replayStageElRef} className="replay-stage-layer" />
+      )}
 
       {/* Pre-match loading micro-status only while WASM initializes (<200ms) */}
       {!engineReady && (
@@ -447,6 +680,7 @@ export function App() {
             snapshot={snapshot}
             isLocalTurn={isLocalTurn}
             walkMode={walkMode}
+            replayActive={replayActive}
             onToggleWalkMode={() => {
               const next = !walkMode;
               setWalkMode(next);
@@ -455,7 +689,11 @@ export function App() {
             onResetView={() => viewportRef.current?.resetCamera()}
             onOpenSound={() => setShowSound(true)}
             onOpenRules={() => setShowHowTo(true)}
-            onRestart={() => localCtrlRef.current?.playAgain()}
+            onRestart={() => {
+              closeActiveReplay(false);
+              viewportRef.current?.clearReplayHistory();
+              localCtrlRef.current?.playAgain();
+            }}
             onLeaveDesk={handleLeaveToMenu}
             onSendReaction={
               snapshot.isSpectator
@@ -467,7 +705,10 @@ export function App() {
 
           <MatchOverlay
             snapshot={snapshot}
+            hideDuringReplay={replayActive}
             onPlayAgain={() => {
+              closeActiveReplay(false);
+              viewportRef.current?.clearReplayHistory();
               if (localCtrlRef.current) localCtrlRef.current.playAgain();
               else if (friendCtrlRef.current) friendCtrlRef.current.requestRematch();
             }}
@@ -482,6 +723,40 @@ export function App() {
             onBackToMenu={handleLeaveToMenu}
             onClickSound={clickSound}
           />
+
+          {replayState?.active && (
+            <ReplayOverlay
+              state={replayState}
+              onTogglePlayPause={() => {
+                if (replayStageRef.current) replayStageRef.current.togglePaused();
+                else viewportRef.current?.toggleReplayPaused();
+              }}
+              onSetSpeed={(spd) => {
+                if (replayStageRef.current) replayStageRef.current.setSpeed(spd);
+                else viewportRef.current?.setReplaySpeed(spd);
+              }}
+              onSetCameraMode={(mode: ReplayCameraMode) => {
+                if (replayStageRef.current) replayStageRef.current.setCameraMode(mode);
+                else viewportRef.current?.setReplayCameraMode(mode);
+              }}
+              onResetCamera={() => replayStageRef.current?.resetCamera()}
+              onToggleDof={
+                replayStageRef.current
+                  ? () => replayStageRef.current?.setDofEnabled(!replayState.dofEnabled)
+                  : undefined
+              }
+              onRestart={() => {
+                if (replayStageRef.current) replayStageRef.current.restart();
+                else viewportRef.current?.restartReplay();
+              }}
+              onSeek={(frac) => {
+                if (replayStageRef.current) replayStageRef.current.seek(frac);
+                else viewportRef.current?.seekReplay(frac);
+              }}
+              onSkip={() => closeActiveReplay(true)}
+              onClickSound={clickSound}
+            />
+          )}
 
           {reactionToast && <div className="floating-toast">{reactionToast}</div>}
         </>
